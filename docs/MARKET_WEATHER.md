@@ -44,6 +44,18 @@ Clips for height, width, and colour are computed once for the whole displayed wi
 - The open week, month, or session is removed before the landscape is built.
 - Only dates where excess return, RS-Ratio, and RS-Momentum all exist are shown.
 
+## Wind
+
+Arrows circulate on the ground rings.
+
+* RS-Momentum above 100 moves them counterclockwise when viewed from above.
+* RS-Momentum below 100 moves them clockwise.
+* A reading inside 0.15 of 100 leaves them still.
+* A larger distance from 100 moves them farther each frame. The step is clipped with the same momentum limit as terrain height.
+* Brighter arrows mean RS-Momentum rose since the previous bar. Dimmer arrows mean it fell.
+
+The loop is the same every time it is replayed. Playing the wind does not advance the historical date.
+
 ## Phase status
 
-Phase 1 is the static landscape: calculator, terrain, and one Plotly figure. Wind, historical playback, rotation sentences, and the Streamlit panel come in the following phases.
+Phase 1 is the static landscape. Phase 2 adds the looping wind on that landscape. Historical playback, rotation sentences, and the Streamlit panel come next.

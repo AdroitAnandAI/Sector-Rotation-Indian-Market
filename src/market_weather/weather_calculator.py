@@ -36,6 +36,7 @@ class WeatherConfig:
     display_window: int = 26
     gap_limit_days: int = 12
     excess_neutral: float = 0.005
+    momentum_neutral: float = 0.15
     rank_lookback: int = 3
 
     @staticmethod

@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 
 from market_weather.terrain_generator import IslandShape, contour_rings, gaussian_mesh, shapes_for_date
 from market_weather.weather_calculator import WeatherUniverse
+from market_weather.wind_field import island_wind
 
 
 # Violet (deceleration) through teal (steady) to amber (acceleration).
@@ -243,6 +244,90 @@ def _extent(shapes: list[IslandShape]) -> float:
     for shape in shapes:
         reach = max(reach, abs(shape.x), abs(shape.y), abs(shape.x) + shape.sigma * 3.1, abs(shape.y) + shape.sigma * 3.1)
     return max(4.5, reach + 0.4)
+
+
+def build_wind_figure(
+    universe: WeatherUniverse,
+    when=None,
+    motion_frames: int = 24,
+) -> go.Figure:
+    """Static terrain plus a looping wind field. Historical dates do not advance."""
+    figure = build_static_figure(universe, when)
+    shapes = shapes_for_date(universe, when)
+    if not shapes:
+        return figure
+    motion_frames = max(8, int(motion_frames))
+    first = [_wind_trace(shape, universe, 0) for shape in shapes]
+    for trace in first:
+        figure.add_trace(trace)
+    wind_indexes = list(range(len(figure.data) - len(shapes), len(figure.data)))
+    frames = []
+    for frame_index in range(motion_frames):
+        frames.append(
+            go.Frame(
+                data=[_wind_trace(shape, universe, frame_index) for shape in shapes],
+                traces=wind_indexes,
+                name=str(frame_index),
+            )
+        )
+    figure.frames = tuple(frames)
+    figure.update_layout(
+        updatemenus=[
+            dict(
+                type="buttons",
+                showactive=False,
+                x=0.012,
+                y=0.18,
+                xanchor="left",
+                yanchor="bottom",
+                bgcolor="rgba(15,23,42,0.72)",
+                bordercolor="#334155",
+                font=dict(color="#e2e8f0", size=12),
+                buttons=[
+                    dict(
+                        label="Play wind",
+                        method="animate",
+                        args=[
+                            None,
+                            {
+                                "frame": {"duration": 70, "redraw": False},
+                                "fromcurrent": True,
+                                "mode": "immediate",
+                                "transition": {"duration": 0},
+                            },
+                        ],
+                    ),
+                    dict(
+                        label="Pause",
+                        method="animate",
+                        args=[
+                            [None],
+                            {
+                                "frame": {"duration": 0, "redraw": False},
+                                "mode": "immediate",
+                                "transition": {"duration": 0},
+                            },
+                        ],
+                    ),
+                ],
+            )
+        ]
+    )
+    return figure
+
+
+def _wind_trace(shape: IslandShape, universe: WeatherUniverse, frame_index: int) -> go.Scatter3d:
+    wind = island_wind(shape, universe.scales, universe.config, frame_index)
+    return go.Scatter3d(
+        x=wind["x"],
+        y=wind["y"],
+        z=wind["z"],
+        mode="lines",
+        line=dict(color=wind["color"], width=wind["width"]),
+        hoverinfo="skip",
+        showlegend=False,
+        name=f"wind-{shape.symbol}",
+    )
 
 
 def pd_date_label(when, universe: WeatherUniverse) -> str:

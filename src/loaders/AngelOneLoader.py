@@ -10,6 +10,9 @@ import time
 from SmartApi import SmartConnect
 import pyotp
 
+from .ohlc_cache import cache_day, get_frame, put_frame
+from .ohlc_retry import call_with_rate_limit_retry, payload_is_rate_limited
+
 logger = logging.getLogger(__name__)
 
 
@@ -57,6 +60,9 @@ class AngelOneLoader:
         # Symbol token mapping - will be populated from scrip master
         self.symbol_token_map = {}
         self._load_symbol_tokens()
+        # Successful candle frames, keyed by timeframe and token. A redraw or an
+        # added symbol must not re-burst the historical API for rows already loaded.
+        self._ohlc_cache = {}
     
     def _login(self):
         """Login to AngelOne API"""
@@ -96,6 +102,12 @@ class AngelOneLoader:
         if token is None:
             logger.warning(f"Token not provided for {symbol}. Please provide token.")
             return None
+
+        cache_key = ("angel", self.tf, str(token), int(self.period), cache_day(self.end_date))
+        cached = get_frame(cache_key)
+        if cached is not None:
+            self._ohlc_cache[cache_key] = cached
+            return cached
         
         try:
             # Calculate start date based on period and timeframe
@@ -118,9 +130,19 @@ class AngelOneLoader:
                 "todate": self.end_date.strftime("%Y-%m-%d %H:%M")
             }
             
-            data = self.smartApi.getCandleData(historicParam)
+            def _fetch_candles():
+                # Share the process-wide Angel gap so this burst does not collide
+                # with Swing or SIP calls on the same key.
+                try:
+                    from sipmanager.angelone_api_pace import pace_angel_api_call
+                    pace_angel_api_call("rrg.getCandleData")
+                except Exception:
+                    time.sleep(0.35)
+                return self.smartApi.getCandleData(historicParam)
+
+            data = call_with_rate_limit_retry(_fetch_candles)
             
-            if not data or 'data' not in data:
+            if payload_is_rate_limited(data) or not isinstance(data, dict) or not data.get("data"):
                 logger.warning(f"No data returned for {symbol}")
                 return None
             
@@ -241,7 +263,8 @@ class AngelOneLoader:
             elif self.tf == "monthly":
                 # Resample to monthly (month end)
                 if len(df) > 0:
-                    df = df.resample('M').agg({
+                    # 'ME' is month-end. Pandas removed the old 'M' alias.
+                    df = df.resample('ME').agg({
                         'Open': 'first',
                         'High': 'max',
                         'Low': 'min',
@@ -260,8 +283,10 @@ class AngelOneLoader:
             if len(df) == 0:
                 logger.warning(f"No data after processing for {symbol}")
                 return None
-            
-            return df
+
+            self._ohlc_cache[cache_key] = df
+            put_frame(cache_key, df)
+            return df.copy()
             
         except Exception as e:
             logger.error(f"Error loading data for {symbol}: {e}")

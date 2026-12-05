@@ -7,6 +7,24 @@ import numpy as np
 import statistics
 
 
+def finite_tail(rs_series: pd.Series, momentum_series: pd.Series, tail_count: int):
+    """Last finite RS / momentum points for one selected item.
+
+    A series shorter than ``tail_count`` is still returned so the item is drawn.
+    Returns None only when the two series share no finite points.
+    """
+    if rs_series is None or momentum_series is None:
+        return None
+    pair = pd.concat(
+        [rs_series.rename("rs"), momentum_series.rename("mo")],
+        axis=1,
+    ).dropna()
+    if pair.empty:
+        return None
+    n = max(1, int(tail_count or 1))
+    return pair.iloc[-min(n, len(pair)):]
+
+
 class RRGCalculator:
     """
     Calculate Relative Strength (RS) and RS Momentum for RRG charts

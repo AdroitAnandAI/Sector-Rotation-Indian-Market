@@ -40,6 +40,35 @@ def fetch_scrip_master():
     return _scrip_master_cache
 
 
+def _symbol_base_upper(symbol_upper: str) -> str:
+    """Strip -EQ / -SM suffix for search matching."""
+    for suf in ("-EQ", "-SM"):
+        if symbol_upper.endswith(suf):
+            return symbol_upper[: -len(suf)]
+    return symbol_upper
+
+
+def _is_cash_equity_row(item: dict, exchange: str) -> bool:
+    """Main-board (-EQ) or SME (-SM) cash equity; not ETFs."""
+    if item.get("exch_seg") != exchange:
+        return False
+    inst_type = item.get("instrumenttype", "")
+    if inst_type not in ("", "EQ"):
+        return False
+    symbol = item.get("symbol", "")
+    if not (symbol.endswith("-EQ") or symbol.endswith("-SM")):
+        return False
+    name_upper = item.get("name", "").upper()
+    symbol_upper = symbol.upper()
+    is_etf = (
+        "ETF" in name_upper
+        or "BEES" in name_upper
+        or "ETF" in symbol_upper
+        or "BEES" in symbol_upper
+    )
+    return not is_etf
+
+
 def get_indices(exchange="NSE") -> List[Dict]:
     """
     Get all indices from scrip master
@@ -81,27 +110,15 @@ def get_stocks(exchange="NSE") -> List[Dict]:
     
     stocks = []
     for item in scrip_data:
-        # Stocks have symbol ending with "-EQ" and instrumenttype is empty string or "EQ"
-        # Note: In the actual JSON, stocks have instrumenttype as empty string "", not "EQ"
-        inst_type = item.get("instrumenttype", "")
+        if not _is_cash_equity_row(item, exchange):
+            continue
         symbol = item.get("symbol", "")
-        
-        if (item.get("exch_seg") == exchange and 
-            symbol.endswith("-EQ") and
-            (inst_type == "" or inst_type == "EQ")):
-            # Exclude ETFs (they have "ETF" or "BEES" in name/symbol)
-            name_upper = item.get("name", "").upper()
-            symbol_upper = symbol.upper()
-            is_etf = ("ETF" in name_upper or "BEES" in name_upper or 
-                     "ETF" in symbol_upper or "BEES" in symbol_upper)
-            
-            if not is_etf:
-                stocks.append({
-                    "symbol": symbol,
-                    "name": item.get("name"),
-                    "token": str(item.get("token")),
-                    "exchange": item.get("exch_seg")
-                })
+        stocks.append({
+            "symbol": symbol,
+            "name": item.get("name"),
+            "token": str(item.get("token")),
+            "exchange": item.get("exch_seg")
+        })
     
     # Sort by name
     stocks.sort(key=lambda x: x["name"])
@@ -247,37 +264,19 @@ def search_stocks(query: str, exchange="NSE", limit: int = 50) -> List[Dict]:
         
         results = []
         
-        # Remove -EQ suffix from query if present for better matching
-        query_base = query_upper.replace("-EQ", "")
-        
+        # Strip -EQ / -SM from query for base matching
+        query_base = _symbol_base_upper(query_upper)
+
         # Search directly in scrip master for better performance
         for item in scrip_data:
             try:
-                # Check exchange
-                if item.get("exch_seg") != exchange:
+                if not _is_cash_equity_row(item, exchange):
                     continue
-                
-                inst_type = item.get("instrumenttype", "")
+
                 symbol = item.get("symbol", "")
-                
-                # Stocks have symbol ending with "-EQ" and instrumenttype is empty string or "EQ"
-                # Note: In the actual JSON, stocks have instrumenttype as empty string "", not "EQ"
-                if not symbol.endswith("-EQ") or (inst_type != "" and inst_type != "EQ"):
-                    continue
-                
-                # Exclude ETFs (they have "ETF" or "BEES" in name/symbol)
-                name_upper = item.get("name", "").upper()
-                symbol_upper = symbol.upper()
-                is_etf = ("ETF" in name_upper or "BEES" in name_upper or 
-                         "ETF" in symbol_upper or "BEES" in symbol_upper)
-                if is_etf:
-                    continue
-                
                 symbol_upper = symbol.upper()
                 name_upper = item.get("name", "").upper()
-                
-                # Remove -EQ from symbol for matching
-                symbol_base = symbol_upper.replace("-EQ", "")
+                symbol_base = _symbol_base_upper(symbol_upper)
                 
                 # Multiple matching strategies:
                 # 1. Exact match (case-insensitive)
@@ -321,7 +320,7 @@ def search_stocks(query: str, exchange="NSE", limit: int = 50) -> List[Dict]:
                 for stock in all_stocks:
                     symbol_upper = stock["symbol"].upper()
                     name_upper = stock["name"].upper()
-                    symbol_base = symbol_upper.replace("-EQ", "")
+                    symbol_base = _symbol_base_upper(symbol_upper)
                     
                     if (query_upper in symbol_upper or 
                         query_base in symbol_base or
@@ -343,6 +342,45 @@ def search_stocks(query: str, exchange="NSE", limit: int = 50) -> List[Dict]:
         import traceback
         logger.error(traceback.format_exc())
         return []
+
+
+def best_stock_match(query: str, exchange: str = "NSE") -> Optional[Dict]:
+    """
+    Single best row for auto-pick (e.g. bulk import): same universe as ``search_stocks``,
+    but ranked so the top match prefers exact / prefix matches over arbitrary substring hits.
+    """
+    rows = search_stocks(query, exchange, limit=50)
+    if not rows:
+        return None
+
+    qu = query.upper().strip()
+    qb = _symbol_base_upper(qu)
+
+    def score(row: Dict) -> Tuple[int, str]:
+        sym = (row.get("symbol") or "").upper()
+        name = (row.get("name") or "").upper()
+        sb = _symbol_base_upper(sym)
+        s = 0
+        if sym == qu or sb == qb:
+            s += 200
+        elif name == qu:
+            s += 190
+        elif name.startswith(qu):
+            s += 160
+        elif sb.startswith(qb) and qb:
+            s += 140
+        elif sym.startswith(qu):
+            s += 130
+        elif qu and qu in name:
+            s += 80
+        elif qb and qb in sb:
+            s += 70
+        else:
+            s += 10
+        return (-s, name)
+
+    rows.sort(key=score)
+    return rows[0]
 
 
 def search_etfs(query: str, exchange="NSE", limit: int = 50) -> List[Dict]:
@@ -455,5 +493,37 @@ def get_item_by_symbol(symbol: str, exchange="NSE") -> Optional[Dict]:
                 "instrumenttype": item.get("instrumenttype")
             }
     
+    return None
+
+
+def get_sme_lot_size_from_scrip_master(symbol: str, exchange: str = "NSE") -> Optional[int]:
+    """
+    Minimum lot size for SME cash symbols (-SM) from Angel ``OpenAPIScripMaster.json``.
+
+    Used so the UI can warn when quantity is not a multiple of the broker-required lot.
+    Returns ``None`` if the symbol is not ``-SM``, the row is missing, lot size is absent,
+    or the master could not be loaded.
+    """
+    sym = (symbol or "").strip()
+    if not sym.upper().endswith("-SM"):
+        return None
+    scrip_data = fetch_scrip_master()
+    if not scrip_data:
+        return None
+    ex = (exchange or "NSE").strip().upper()
+    for item in scrip_data:
+        if item.get("symbol") != sym or item.get("exch_seg") != ex:
+            continue
+        for key in ("lotsize", "LotSize", "lotSize"):
+            raw = item.get(key)
+            if raw is None:
+                continue
+            try:
+                n = int(float(str(raw).strip()))
+                if n > 0:
+                    return n
+            except (TypeError, ValueError):
+                continue
+        return None
     return None
 

@@ -17,11 +17,14 @@ Requires a Kite Connect app with the historical-data add-on and a valid
 """
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
 import pandas as pd
 
+from .ohlc_cache import cache_day, get_frame, put_frame
+from .ohlc_retry import call_with_rate_limit_retry, is_rate_limit_error
 from .ohlc_utils import resample_ohlc
 
 logger = logging.getLogger(__name__)
@@ -167,6 +170,11 @@ class KiteLoader:
         if instrument_token is None:
             return None
 
+        cache_key = ("kite", self.tf, str(symbol), int(self.period), cache_day(self.end_date))
+        cached = get_frame(cache_key)
+        if cached is not None:
+            return cached
+
         try:
             if self.tf == "daily":
                 days_back = self.period + 50
@@ -179,12 +187,22 @@ class KiteLoader:
             days_back = min(days_back, self.MAX_DAYS_PER_REQUEST)
             start_date = self.end_date - timedelta(days=days_back)
 
-            candles = self.kite.historical_data(
-                instrument_token=instrument_token,
-                from_date=start_date,
-                to_date=self.end_date,
-                interval=self.KITE_INTERVAL,
-            )
+            def _fetch_candles():
+                time.sleep(0.35)
+                return self.kite.historical_data(
+                    instrument_token=instrument_token,
+                    from_date=start_date,
+                    to_date=self.end_date,
+                    interval=self.KITE_INTERVAL,
+                )
+
+            try:
+                candles = call_with_rate_limit_retry(_fetch_candles)
+            except Exception as e:
+                if is_rate_limit_error(e):
+                    logger.error(f"Error loading data for {symbol}: {e}")
+                    return None
+                raise
 
             if not candles:
                 logger.warning(f"No data returned for {symbol}")
@@ -210,7 +228,9 @@ class KiteLoader:
                 pass
             df.sort_index(inplace=True)
 
-            return resample_ohlc(df, self.tf, self.period, symbol)
+            out = resample_ohlc(df, self.tf, self.period, symbol)
+            put_frame(cache_key, out)
+            return out.copy() if isinstance(out, pd.DataFrame) else out
 
         except Exception as e:
             logger.error(f"Error loading data for {symbol}: {e}")

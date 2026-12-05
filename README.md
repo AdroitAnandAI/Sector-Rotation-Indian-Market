@@ -200,7 +200,7 @@ The application opens at `http://localhost:8501`
 
 #### 1. **Initial Setup**
    - Enter AngelOne API credentials (if not using .env)
-   - Select **Benchmark**: NIFTY 50 (default) or NIFTY Bank
+   - Select **Benchmark**: NIFTY 500 (default), NIFTY 50, or NIFTY Bank
    - Choose **Timeframe**: Weekly (recommended) or Daily
 
 #### 2. **Select Securities**
@@ -300,7 +300,7 @@ The application opens at `http://localhost:8501`
 
 ### Supported Markets
 - **Primary**: NSE (National Stock Exchange, India)
-- **Indices**: NIFTY 50, NIFTY Bank, Sectoral Indices
+- **Indices**: NIFTY 50, NIFTY 500, NIFTY Bank, Sectoral Indices
 - **Stocks**: All NSE-listed equities
 - **ETFs**: NIFTYBEES, BANKBEES, GOLDBEES, etc.
 

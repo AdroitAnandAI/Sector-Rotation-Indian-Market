@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from datetime import datetime, timedelta
 import sys
 import os
+from pathlib import Path
 import colorsys
 import time
 from dotenv import load_dotenv
@@ -26,24 +27,20 @@ warnings.filterwarnings("ignore", message=".*The widget with key.*was created wi
 # Suppress Streamlit session state logging
 logging.getLogger("streamlit.runtime.state.session_state").setLevel(logging.ERROR)
 logging.getLogger("streamlit.runtime.state").setLevel(logging.ERROR)
-logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").setLevel(logging.ERROR)
-logging.getLogger("streamlit.runtime.scriptrunner").setLevel(logging.ERROR)
-
 # Suppress all UserWarnings (Streamlit uses these for widget warnings)
 warnings.filterwarnings("ignore", category=UserWarning)
 
-# Load environment variables from .env file
-load_dotenv()
+# Project .env wins over stale shell/User env (e.g. old PF_S3_BUCKET=docs.cas.repo).
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
 from loaders.AngelOneLoader import AngelOneLoader
-from loaders.KiteLoader import KiteLoader
-from rrg_calculator import RRGCalculator
-from sectors import BENCHMARKS, SECTORS, SUB_SECTORS
+from rrg_calculator import RRGCalculator, finite_tail
+from sectors import BENCHMARKS, DEFAULT_BENCHMARK, SECTORS, SUB_SECTORS
 from token_fetcher import get_token_from_symbol
-from scrip_master_search import search_indices, search_stocks, search_etfs, get_item_by_symbol, get_stocks, get_etfs, get_indices, get_etfs
+from scrip_master_search import search_indices, search_stocks, search_etfs, get_item_by_symbol, get_stocks, get_etfs, get_indices
 
 # Custom CSS to remove top margin and make UI compact
 st.markdown("""
@@ -60,13 +57,13 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
-# Default data provider ("angel" or "kite"). The UI selector below can override
+# Default RRG data provider ("angel" or "kite"). The RRG tab selector can override
 # this at runtime; the chosen value is kept in st.session_state["data_provider"].
 DATA_PROVIDER_DEFAULT = os.getenv("DATA_PROVIDER", "angel").strip().lower()
 if DATA_PROVIDER_DEFAULT not in ("angel", "kite"):
     DATA_PROVIDER_DEFAULT = "angel"
 
-# Load AngelOne API credentials from environment variables
+# Load API credentials from environment variables
 API_CONFIG = {
     "API_KEY": os.getenv("API_KEY", ""),
     "CLIENT_ID": os.getenv("CLIENT_ID", ""),
@@ -75,26 +72,23 @@ API_CONFIG = {
     "EXCHANGE": os.getenv("EXCHANGE", "NSE")
 }
 
-# Load Zerodha Kite Connect credentials from environment variables
+# Zerodha Kite Connect credentials, used when the data provider is Kite.
 KITE_CONFIG = {
     "KITE_API_KEY": os.getenv("KITE_API_KEY", ""),
     "KITE_ACCESS_TOKEN": os.getenv("KITE_ACCESS_TOKEN", ""),
     "EXCHANGE": os.getenv("EXCHANGE", "NSE")
 }
 
-# Currently selected provider (UI selection persists in session_state across reruns)
+# This app is the RRG chart only. Require credentials for the selected provider.
 DATA_PROVIDER = st.session_state.get("data_provider", DATA_PROVIDER_DEFAULT)
-
-# Validate that the required credentials for the selected provider are present
 if DATA_PROVIDER == "kite":
     if not all([KITE_CONFIG["KITE_API_KEY"], KITE_CONFIG["KITE_ACCESS_TOKEN"]]):
         st.error("⚠️ Missing Kite credentials! Set KITE_API_KEY and KITE_ACCESS_TOKEN in your .env file. "
                  "Run `python kite_login.py` to generate a fresh access token. See .env.example for reference.")
         st.stop()
-else:
-    if not all([API_CONFIG["API_KEY"], API_CONFIG["CLIENT_ID"], API_CONFIG["PASSWORD"], API_CONFIG["TOTP_TOKEN"]]):
-        st.error("⚠️ Missing API credentials! Please create a .env file with your AngelOne API credentials. See .env.example for reference.")
-        st.stop()
+elif not all([API_CONFIG["API_KEY"], API_CONFIG["CLIENT_ID"], API_CONFIG["PASSWORD"], API_CONFIG["TOTP_TOKEN"]]):
+    st.error("⚠️ Missing API credentials! Please create a .env file with your AngelOne API credentials. See .env.example for reference.")
+    st.stop()
 
 # Page configuration
 st.set_page_config(
@@ -104,20 +98,27 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# Major indices to initialize on first load (sectoral indices)
+# Major indices to initialize on first load. These are the Angel scrip symbols
+# (instrument type AMXIDX). Nifty 50 and Nifty 500 stay out: they are benchmarks.
 MAJOR_INDICES = [
-    "NIFTY Bank",
-    "NIFTY Financial Services",
-    "NIFTY IT",
-    "NIFTY FMCG",
-    "NIFTY Pharma",
-    "NIFTY Healthcare",
-    "NIFTY Auto",
-    "NIFTY Metal",
-    "NIFTY Energy",
-    "NIFTY Realty",
-    "NIFTY PSU Bank",
-    "NIFTY Infrastructure"
+    "Nifty Bank",
+    "Nifty Pvt Bank",
+    "Nifty PSU Bank",
+    "Nifty Fin Service",
+    "Nifty IT",
+    "Nifty Pharma",
+    "Nifty FMCG",
+    "Nifty Consumption",
+    "Nifty Auto",
+    "Nifty Metal",
+    "Nifty Energy",
+    "Nifty Realty",
+    "Nifty Infra",
+    "Nifty Media",
+    "Nifty Serv Sector",
+    "Nifty Commodities",
+    "Nifty PSE",
+    "Nifty CPSE",
 ]
 
 # Default stocks to show when Stock tab is selected
@@ -130,12 +131,26 @@ DEFAULT_STOCKS = [
     "HINDUNILVR-EQ"
 ]
 
-# Default ETFs to show when ETF tab is selected
+# Default ETFs when the ETF tab is opened with nothing selected.
+# One liquid fund for each major sector that has an NSE ETF.
 DEFAULT_ETFS = [
     "BANKBEES-EQ",
+    "PSUBNKBEES-EQ",
+    "PVTBANIETF-EQ",
+    "FINIETF-EQ",
+    "ITBEES-EQ",
+    "PHARMABEES-EQ",
+    "HEALTHIETF-EQ",
+    "AUTOBEES-EQ",
+    "FMCGIETF-EQ",
+    "CONSUMBEES-EQ",
+    "METALIETF-EQ",
+    "OILIETF-EQ",
+    "INFRABEES-EQ",
+    "COMMOIETF-EQ",
+    "MANUFGBEES-EQ",
     "GOLDBEES-EQ",
     "JUNIORBEES-EQ",
-    "ITBEES-EQ"
 ]
 
 # Initialize session state
@@ -192,7 +207,7 @@ def initialize_default_items():
             
             for idx in all_indices:
                 # Skip NIFTY 50 and NIFTY (exact matches)
-                if idx['symbol'].upper() in ['NIFTY 50', 'NIFTY', 'NIFTY50'] or idx['name'].upper() in ['NIFTY 50', 'NIFTY', 'NIFTY50']:
+                if idx['symbol'].upper() in ['NIFTY 50', 'NIFTY', 'NIFTY50', 'NIFTY 500', 'NIFTY500'] or idx['name'].upper() in ['NIFTY 50', 'NIFTY', 'NIFTY50', 'NIFTY 500', 'NIFTY500']:
                     continue
                 
                 # Match by symbol first
@@ -274,7 +289,7 @@ def generate_unique_colors(count: int) -> list:
 
 
 def initialize_api_loader():
-    """Initialize the data loader for the selected provider with retry logic."""
+    """Initialize the RRG data loader for the selected provider, with retry on timeouts."""
     # Close existing loader if timeframe/provider changed
     if st.session_state.loader is not None:
         try:
@@ -282,15 +297,17 @@ def initialize_api_loader():
         except:
             pass
 
-    provider = st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT)
+    provider = st.session_state.get("data_provider", DATA_PROVIDER_DEFAULT)
 
     # Retry logic for connection timeouts
     max_retries = 3
     retry_delay = 2  # seconds
-
+    
     for attempt in range(max_retries):
         try:
             if provider == "kite":
+                from loaders.KiteLoader import KiteLoader
+
                 loader = KiteLoader(
                     config=KITE_CONFIG,
                     tf=st.session_state.get('timeframe', 'daily'),
@@ -346,6 +363,18 @@ def get_token(symbol):
     return token
 
 
+def _naive_daily_index(series: pd.Series) -> pd.Series:
+    """Align closes on calendar dates so timezone differences cannot drop a selected item."""
+    out = series.copy()
+    idx = pd.to_datetime(out.index)
+    tz = getattr(idx, "tz", None)
+    if tz is not None:
+        idx = idx.tz_convert("Asia/Kolkata").tz_localize(None)
+    out.index = idx.normalize()
+    out = out[~out.index.duplicated(keep="last")]
+    return out.sort_index()
+
+
 def get_stock_data(loader, symbol, token):
     """Get stock data from loader"""
     try:
@@ -359,6 +388,23 @@ def get_stock_data(loader, symbol, token):
         logger = logging.getLogger(__name__)
         logger.error(f"Error fetching data for {symbol} (token: {token}): {e}")
         return None
+
+
+def _rrg_chart_bottom_room(n_series: int, *, animated: bool) -> tuple[int, int]:
+    """Figure height and bottom margin so the legend and Play control stay inside the chart.
+
+    The legend and Play button use paper coordinates below the axes. Those coordinates
+    are a fraction of the axes height, so a short bottom margin lets them paint over
+    the controls under the chart.
+    """
+    rows = max(1, (max(int(n_series), 1) + 3) // 4)
+    bottom = 48 + rows * 22
+    if animated:
+        # Play / Pause and the date slider sit just below the legend.
+        bottom = max(bottom + 140, 280)
+    else:
+        bottom = max(bottom, 140)
+    return 520 + bottom, bottom
 
 
 def create_rrg_chart_with_animation(items_data, calculator, tail_count=8, colors_map=None, filtered_dates=None):
@@ -385,7 +431,7 @@ def create_rrg_chart_with_animation(items_data, calculator, tail_count=8, colors
         fig.add_hline(y=100, line_dash="dash", line_color="black", line_width=0.5)
         fig.add_vline(x=100, line_dash="dash", line_color="black", line_width=0.5)
         fig.update_layout(
-            title=f"RRG Chart - {st.session_state.get('benchmark_name', 'NIFTY 50')} ({st.session_state.get('timeframe', 'daily').upper()})",
+            title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()})",
             height=600,
             hovermode='closest',
             template='plotly_white',
@@ -477,19 +523,13 @@ def create_rrg_chart_with_animation(items_data, calculator, tail_count=8, colors
             # Filter data up to cutoff_date
             rs_filtered = rs_series[rs_series.index <= cutoff_ts]
             momentum_filtered = momentum_series[momentum_series.index <= cutoff_ts]
-            
-            if len(rs_filtered) == 0 or len(momentum_filtered) == 0:
+            tail = finite_tail(rs_filtered, momentum_filtered, tail_count)
+            if tail is None:
                 continue
-            if len(rs_filtered) < tail_count or len(momentum_filtered) < tail_count:
-                continue
-            
-            try:
-                rs_tail = rs_filtered.iloc[-tail_count:]
-                momentum_tail = momentum_filtered.iloc[-tail_count:]
-                current_rs = rs_filtered.iloc[-1]
-                current_momentum = momentum_filtered.iloc[-1]
-            except (IndexError, KeyError):
-                continue
+            rs_tail = tail["rs"]
+            momentum_tail = tail["mo"]
+            current_rs = float(rs_tail.iloc[-1])
+            current_momentum = float(momentum_tail.iloc[-1])
             
             color = colors_map.get(symbol, "#000000") if colors_map else "#000000"
             
@@ -620,13 +660,14 @@ def create_rrg_chart_with_animation(items_data, calculator, tail_count=8, colors
     # Add frames
     fig.frames = frames
     
-    # Animation controls
+    # Animation controls. Bottom margin keeps Play and the legend inside the figure.
+    chart_height, bottom_margin = _rrg_chart_bottom_room(len(items_data), animated=True)
     fig.update_layout(
-        title=f"RRG Chart - {st.session_state.get('benchmark_name', 'NIFTY 50')} ({st.session_state.get('timeframe', 'daily').upper()})",
-        height=600,
+        title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()})",
+        height=chart_height,
         hovermode='closest',
         template='plotly_white',
-        margin=dict(b=75, l=50, r=50, t=50),
+        margin=dict(b=bottom_margin, l=50, r=50, t=50),
         legend=dict(orientation="h", yanchor="bottom", y=-0.35, xanchor="center", x=0.5),
         updatemenus=[{
             "buttons": [
@@ -717,6 +758,17 @@ def precompute_charts_for_dates(items_data, calculator, tail_count, colors_map, 
     return precomputed
 
 
+def _clip_to_cutoff(series, cutoff_ts):
+    """Keep points on or before cutoff_ts. Same dates as a per-timestamp compare."""
+    if series is None or len(series) == 0:
+        return series
+    idx = pd.DatetimeIndex(pd.to_datetime(series.index))
+    if idx.tz is not None:
+        idx = idx.tz_convert("Asia/Kolkata").tz_localize(None)
+    mask = idx.normalize() <= cutoff_ts
+    return series.iloc[mask]
+
+
 def create_rrg_chart(items_data, benchmark_data, calculator, tail_count=8, colors_map=None, cutoff_date=None):
     """
     Create RRG chart using Plotly
@@ -742,31 +794,19 @@ def create_rrg_chart(items_data, benchmark_data, calculator, tail_count=8, color
             cutoff_ts = pd.Timestamp(cutoff_date) if not isinstance(cutoff_date, pd.Timestamp) else cutoff_date
             cutoff_ts = cutoff_ts.normalize()  # Remove time component for exact date matching
             
-            # Filter series to only include dates up to and including cutoff_date
-            # Normalize index dates for comparison to ensure exact date matching (especially for weekly charts)
-            rs_mask = [pd.Timestamp(d).normalize() <= cutoff_ts for d in rs_series.index]
-            momentum_mask = [pd.Timestamp(d).normalize() <= cutoff_ts for d in momentum_series.index]
-            
-            rs_series = rs_series[rs_mask]
-            momentum_series = momentum_series[momentum_mask]
+            # Filter series to only include dates up to and including cutoff_date.
+            # Normalize index dates so a weekly bar matches the selected calendar day.
+            rs_series = _clip_to_cutoff(rs_series, cutoff_ts)
+            momentum_series = _clip_to_cutoff(momentum_series, cutoff_ts)
         
-        # Validate that we have enough data
-        if len(rs_series) == 0 or len(momentum_series) == 0:
+        # A series shorter than the tail is still drawn. Only an empty overlap is skipped.
+        tail = finite_tail(rs_series, momentum_series, tail_count)
+        if tail is None:
             continue
-        if len(rs_series) < tail_count or len(momentum_series) < tail_count:
-            continue
-        
-        try:
-            # Get tail data (last tail_count points up to cutoff_date)
-            rs_tail = rs_series.iloc[-tail_count:]
-            momentum_tail = momentum_series.iloc[-tail_count:]
-            
-            # Get current values (last point up to cutoff_date)
-            current_rs = rs_series.iloc[-1]
-            current_momentum = momentum_series.iloc[-1]
-        except (IndexError, KeyError):
-            # Skip items with invalid data
-            continue
+        rs_tail = tail["rs"]
+        momentum_tail = tail["mo"]
+        current_rs = float(rs_tail.iloc[-1])
+        current_momentum = float(momentum_tail.iloc[-1])
         
         # Get unique color for this symbol
         color = colors_map.get(symbol, "#000000") if colors_map else "#000000"
@@ -944,11 +984,13 @@ def create_rrg_chart(items_data, benchmark_data, calculator, tail_count=8, color
     
     # Update title with cutoff date if provided
     title_date = cutoff_date.strftime('%d %b %Y') if cutoff_date else datetime.now().strftime('%d %b %Y')
+    chart_height, bottom_margin = _rrg_chart_bottom_room(len(items_data), animated=False)
     fig.update_layout(
-        title=f"RRG Chart - {st.session_state.get('benchmark_name', 'NIFTY 50')} ({st.session_state.get('timeframe', 'daily').upper()}) - {title_date}",
-        height=600,
+        title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()}) - {title_date}",
+        height=chart_height,
         hovermode='closest',
         template='plotly_white',
+        margin=dict(b=bottom_margin, l=50, r=50, t=50),
         legend=dict(
             orientation="h",
             yanchor="bottom",
@@ -961,8 +1003,20 @@ def create_rrg_chart(items_data, benchmark_data, calculator, tail_count=8, color
     return fig
 
 
+def _rrg_precompute_key(items_data):
+    """Identity of the Selected Items set a precomputed chart was built from."""
+    return (
+        tuple(sorted(items_data.keys())) if items_data else (),
+        st.session_state.get('tail_count', 8),
+        st.session_state.get('computation_method', 'Enhanced'),
+        st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
+    )
+
+
 def generate_chart():
     """Generate RRG chart based on current selections and settings"""
+    st.session_state["rrg_chart_omitted"] = []
+    st.session_state["rrg_chart_block"] = None
     # Get selected items ONLY from the active tab
     all_selected = []
     active_tab = st.session_state.get('active_tab', 'Index')
@@ -1052,10 +1106,16 @@ def generate_chart():
             return fig, {}, calculator
     
     # Get benchmark
-    benchmark_symbol = BENCHMARKS.get(st.session_state.get('benchmark_name', 'NIFTY 50'), 'Nifty 50')
+    benchmark_symbol = BENCHMARKS.get(
+        st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
+        BENCHMARKS[DEFAULT_BENCHMARK],
+    )
     benchmark_token = get_token(benchmark_symbol)
     
     if not benchmark_token:
+        st.session_state["rrg_chart_block"] = (
+            f"Benchmark {benchmark_symbol} has no token, so the chart cannot be drawn."
+        )
         # Return empty chart if token not found
         calculator = RRGCalculator(
             window=st.session_state.get('window', 14),
@@ -1072,6 +1132,9 @@ def generate_chart():
     try:
         benchmark_df = get_stock_data(st.session_state.loader, benchmark_symbol, benchmark_token)
         if benchmark_df is None or benchmark_df.empty:
+            st.session_state["rrg_chart_block"] = (
+                f"Benchmark {benchmark_symbol} price history was not returned, so no items were drawn."
+            )
             # Return empty chart instead of None
             calculator = RRGCalculator(
                 window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
@@ -1084,6 +1147,9 @@ def generate_chart():
             fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
             return fig, {}, calculator
     except Exception as e:
+        st.session_state["rrg_chart_block"] = (
+            f"Benchmark {benchmark_symbol} price history was not returned, so no items were drawn."
+        )
         # Return empty chart instead of None
         calculator = RRGCalculator(
             window=st.session_state.get('window', 14),
@@ -1096,8 +1162,9 @@ def generate_chart():
         fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
         return fig, {}, calculator
                 
-    benchmark_closes = benchmark_df['Close']
-                
+    benchmark_closes = _naive_daily_index(benchmark_df['Close'])
+    st.session_state["rrg_chart_block"] = None
+
     # Initialize calculator
     calculator = RRGCalculator(
         window=st.session_state.get('window', 14),
@@ -1107,28 +1174,32 @@ def generate_chart():
         ema_roc_span=st.session_state.get('ema_roc_span', 14),
         use_standard_jdk=use_standard_jdk
     )
-    
+    # Same benchmark series for every selected item.
+    benchmark_processed = calculator.process_series(benchmark_closes)
+
     # Process each selected item (only from active tab - already filtered)
     items_data = {}
+    omitted = []
     tail_count = st.session_state.get('tail_count', 8)
     
     for item_type, symbol, name, token in all_selected:
+        label = name or symbol
         # Ensure we have a valid token - try to fetch if missing or invalid
         # Token might be None, empty string, or string "None"
         if not token or str(token).strip() == '' or str(token).lower() == 'none':
             token = get_token(symbol)
             if not token:
-                # Skip items without valid tokens
+                omitted.append(label)
                 continue
         
         # Get stock data
         item_df = get_stock_data(st.session_state.loader, symbol, token)
         if item_df is None or item_df.empty:
+            omitted.append(label)
             continue
         
-        item_closes = calculator.process_series(item_df['Close'])
-        benchmark_processed = calculator.process_series(benchmark_closes)
-        
+        item_closes = calculator.process_series(_naive_daily_index(item_df['Close']))
+
         # Align indices
         common_dates = item_closes.index.intersection(benchmark_processed.index)
         window = st.session_state.get('window', 14)
@@ -1139,6 +1210,7 @@ def generate_chart():
             min_period = roc_shift
         
         if len(common_dates) < window + min_period:
+            omitted.append(label)
             continue
         
         item_aligned = item_closes.loc[common_dates]
@@ -1150,10 +1222,10 @@ def generate_chart():
             momentum_series = calculator.calculate_momentum(rs_series)
                     
             # Only store if we have valid data
-            if len(rs_series) > 0 and len(momentum_series) > 0:
+            if len(rs_series) > 0 and len(momentum_series) > 0 and finite_tail(rs_series, momentum_series, 1) is not None:
                 items_data[symbol] = (rs_series, momentum_series, item_df)
-                
-                # FIX 3: Always update available_dates if we have new data, don't just check if empty
+
+                # Always update available_dates if we have new data, don't just check if empty
                 if len(rs_series) > 0:
                     # Get all available dates from the series and normalize to date-only (no time component)
                     all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
@@ -1168,9 +1240,13 @@ def generate_chart():
                         new_dates = set(all_dates)
                         merged_dates = sorted(list(existing_dates | new_dates))
                         st.session_state.available_dates = merged_dates
+            else:
+                omitted.append(label)
         except Exception as e:
-            # Skip items that fail calculation
+            omitted.append(label)
             continue
+
+    st.session_state["rrg_chart_omitted"] = omitted
     
     # Generate unique colors (even if items_data is empty, chart will still be created)
     if items_data:
@@ -1191,10 +1267,23 @@ def generate_chart():
     return fig, items_data, calculator
 
 
-def main():
+def render_rrg_tab():
     # Initialize default items will be called in middle pane before chart generation
     # This prevents double initialization and double chart generation
-    
+
+    # User navigated from another app section → force a fresh chart (same as "Redraw RRG").
+    if st.session_state.pop("rrg_pending_generate", False):
+        st.session_state.chart_cache_key = None
+        st.session_state.cached_chart = None
+        st.session_state.cached_items_data = None
+        st.session_state.cached_calculator = None
+        _at = st.session_state.get("active_tab", "Index")
+        _pk = f"precomputed_charts_{str(_at).lower()}"
+        if _pk in st.session_state:
+            del st.session_state[_pk]
+        st.session_state.animation_date_index = None
+        st.session_state.is_animating = False
+
     # On very first load, ensure no stale cache is used and chart renders for defaults
     # Don't set is_initialized here - set it AFTER chart is generated to ensure first load detection works
     if not st.session_state.get("is_initialized", False):
@@ -1202,7 +1291,7 @@ def main():
         st.session_state.cached_chart = None
         st.session_state.cached_items_data = None
         st.session_state.cached_calculator = None
-    
+
     # Initialize loader (will be done in generate_chart if needed)
     
     # Three-column layout
@@ -1238,8 +1327,29 @@ def main():
             st.session_state.cached_chart = None
             st.session_state.cached_items_data = None
             st.session_state.cached_calculator = None
+        if selected_provider == "kite" and not all(
+            [KITE_CONFIG["KITE_API_KEY"], KITE_CONFIG["KITE_ACCESS_TOKEN"]]
+        ):
+            st.error(
+                "Missing Kite credentials. Set KITE_API_KEY and KITE_ACCESS_TOKEN in .env. "
+                "Run `python kite_login.py` to generate a fresh access token."
+            )
+        elif selected_provider == "kite":
+            try:
+                import kiteconnect  # noqa: F401
+            except ImportError:
+                st.error(
+                    "The kiteconnect package is not installed. "
+                    "Install it with: pip install kiteconnect"
+                )
 
-        # Benchmark Selection
+        # Benchmark Selection. NIFTY 500 is the default; a later choice is kept.
+        if (
+            not st.session_state.get("rrg_benchmark_defaulted_nifty500")
+            or st.session_state.get("benchmark_name") not in BENCHMARKS
+        ):
+            st.session_state["benchmark_name"] = DEFAULT_BENCHMARK
+            st.session_state["rrg_benchmark_defaulted_nifty500"] = True
         benchmark_options = list(BENCHMARKS.keys())
         benchmark_name = st.selectbox(
             "Benchmark",
@@ -1427,9 +1537,8 @@ def main():
     
     # MIDDLE PANE - RRG Chart
     with col_middle:
-        # Create chart placeholder to avoid flickering during animation
-        if 'chart_placeholder' not in st.session_state:
-            st.session_state.chart_placeholder = st.empty()
+        # Reserved first so the chart stays above the time slider. Filled after the figure exists.
+        chart_slot = st.empty()
         
         # Always generate chart (auto-refresh) - chart will always be visible
         active_tab = st.session_state.get('active_tab', 'Index')
@@ -1475,13 +1584,14 @@ def main():
             return (
                 active_tab,
                 selected_items,
-                st.session_state.get('benchmark_name', 'NIFTY 50'),
+                st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
                 st.session_state.get('timeframe', 'weekly'),
                 st.session_state.get('tail_count', 8),
                 st.session_state.get('window', 14),
                 st.session_state.get('roc_shift', 10),
                 st.session_state.get('ema_roc_span', 14),
-                st.session_state.get('computation_method', 'Enhanced')  # Include computation method in cache key
+                st.session_state.get('computation_method', 'Enhanced'),  # Include computation method in cache key
+                st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
                 # cutoff_date is NOT included - we use precomputed charts for different dates
             )
         
@@ -1499,8 +1609,33 @@ def main():
         # Also handle case where both cache keys are None (first load) - they match but we still need to generate
         cache_keys_match = (st.session_state.chart_cache_key == current_cache_key and 
                            st.session_state.chart_cache_key is not None)
-        
-        if (not cache_keys_match or 
+        # One saved result per tab and settings combination. Switching
+        # Index / Stock / ETF does not rebuild a chart that is already done.
+        # Redraw and the first load leave the cache key empty, so they rebuild.
+        result_cache = st.session_state.setdefault("rrg_result_cache", {})
+        explicit_regen = (
+            st.session_state.chart_cache_key is None
+            or items_just_initialized
+            or (is_first_load and new_selected_count > 0)
+        )
+        stored_result = None if explicit_regen else result_cache.get(current_cache_key)
+
+        if stored_result is not None:
+            fig, items_data, calculator, omitted, block = stored_result
+            st.session_state.cached_chart = fig
+            st.session_state.cached_items_data = items_data
+            st.session_state.cached_calculator = calculator
+            st.session_state.chart_cache_key = current_cache_key
+            st.session_state["rrg_chart_omitted"] = omitted
+            st.session_state["rrg_chart_block"] = block
+            if items_data:
+                for symbol, (rs_series, momentum_series, df) in items_data.items():
+                    if len(rs_series) > 0:
+                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
+                        all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
+                        st.session_state.available_dates = all_dates
+                        break
+        elif (not cache_keys_match or 
             st.session_state.cached_chart is None or
             items_just_initialized or
             has_items_but_no_chart or
@@ -1535,6 +1670,15 @@ def main():
             st.session_state.cached_items_data = items_data
             st.session_state.cached_calculator = calculator
             st.session_state.chart_cache_key = current_cache_key
+            result_cache[current_cache_key] = (
+                fig,
+                items_data,
+                calculator,
+                list(st.session_state.get("rrg_chart_omitted") or []),
+                st.session_state.get("rrg_chart_block"),
+            )
+            while len(result_cache) > 6:
+                result_cache.pop(next(iter(result_cache)))
             
             # Mark as initialized AFTER chart is successfully generated
             # This ensures first load detection works correctly
@@ -1609,9 +1753,9 @@ def main():
         if animation_key not in st.session_state:
             st.session_state[animation_key] = False
         
-        # Get use_animation value BEFORE chart creation (needed for chart type decision)
-        # Create the checkbox here so it's available for chart creation decision
-        use_animation = st.checkbox("Enable Animation", value=st.session_state.get(animation_key, False), key=animation_key)
+        # Read the checkbox state before the chart is built. The checkbox itself is drawn
+        # under the chart, after this figure exists.
+        use_animation = bool(st.session_state.get(animation_key, False))
         
         # Generate colors map early so it's available for precomputation
         colors = generate_unique_colors(len(items_data)) if items_data else []
@@ -1661,35 +1805,6 @@ def main():
                 
                 # Create date labels for slider
                 date_labels = [d.strftime('%d %b %Y') for d in filtered_dates]
-                
-                # Precompute charts for all dates if not already done
-                precomputed_charts_key = f"precomputed_charts_{active_tab.lower()}"
-                precomputed_cache_key = f"precomputed_cache_key_{active_tab.lower()}"
-                
-                # Check if we need to precompute (items_data changed, or not yet computed)
-                current_precompute_key = (
-                    tuple(sorted(items_data.keys())) if items_data else (),
-                    st.session_state.get('tail_count', 8),
-                    st.session_state.get('computation_method', 'Enhanced')
-                )
-                
-                needs_precompute = (
-                    precomputed_charts_key not in st.session_state or
-                    st.session_state.get(precomputed_cache_key) != current_precompute_key
-                )
-                
-                # Store precomputation task - will be done after chart is displayed (non-blocking)
-                if needs_precompute and items_data and calculator:
-                    st.session_state['_pending_precompute'] = {
-                        'items_data': items_data,
-                        'calculator': calculator,
-                        'tail_count': st.session_state.get('tail_count', 8),
-                        'colors_map': colors_map,
-                        'filtered_dates': filtered_dates,
-                        'precomputed_charts_key': precomputed_charts_key,
-                        'precomputed_cache_key': precomputed_cache_key,
-                        'current_precompute_key': current_precompute_key
-                    }
                 
                 # Time Period slider
                 selected_index = st.select_slider(
@@ -1759,7 +1874,12 @@ def main():
             # Create static chart with cutoff date
             # Try to use precomputed chart if available
             precomputed_charts_key = f"precomputed_charts_{active_tab.lower()}"
-            if cutoff_date and precomputed_charts_key in st.session_state:
+            precomputed_cache_key = f"precomputed_cache_key_{active_tab.lower()}"
+            # A chart built for a previous Selected Items list must not replace the new one.
+            precomputed_matches = (
+                st.session_state.get(precomputed_cache_key) == _rrg_precompute_key(items_data)
+            )
+            if cutoff_date and precomputed_matches and precomputed_charts_key in st.session_state:
                 # Normalize cutoff_date for lookup
                 if isinstance(cutoff_date, pd.Timestamp):
                     cutoff_key = cutoff_date.normalize()
@@ -1793,39 +1913,17 @@ def main():
         
         # Always display chart (even if empty, shows quadrants)
         if fig:
-            # Use placeholder to update chart smoothly
-            with st.session_state.chart_placeholder.container():
-                st.plotly_chart(fig, width='stretch', config={"displayModeBar": True}, key="rrg_chart")
+            with chart_slot.container():
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_chart")
+                _rrg_block = st.session_state.get("rrg_chart_block")
+                _rrg_omitted = st.session_state.get("rrg_chart_omitted") or []
+                if _rrg_block:
+                    st.warning(_rrg_block)
+                elif _rrg_omitted:
+                    st.warning("Not drawn: " + ", ".join(_rrg_omitted))
+                st.checkbox("Enable Animation", key=animation_key)
             st.session_state.current_items_data = items_data
             st.session_state.current_calculator = calculator
-        
-        # Note: Enable Animation checkbox is already created above (before chart creation)
-        # It's displayed there to ensure it's always visible and available for chart type decision
-        
-        # Do precomputation after chart is displayed (non-blocking for initial display)
-        if '_pending_precompute' in st.session_state:
-            precompute_task = st.session_state['_pending_precompute']
-            # Only precompute if we still need it (cache key hasn't changed)
-            precomputed_charts_key = precompute_task['precomputed_charts_key']
-            precomputed_cache_key = precompute_task['precomputed_cache_key']
-            current_precompute_key = precompute_task['current_precompute_key']
-            
-            if (precomputed_charts_key not in st.session_state or
-                st.session_state.get(precomputed_cache_key) != current_precompute_key):
-                # Precompute charts for all dates (this happens after chart is displayed)
-                with st.spinner("Precomputing charts for all time periods..."):
-                    precomputed_charts = precompute_charts_for_dates(
-                        precompute_task['items_data'],
-                        precompute_task['calculator'],
-                        precompute_task['tail_count'],
-                        precompute_task['colors_map'],
-                        precompute_task['filtered_dates']
-                    )
-                    st.session_state[precomputed_charts_key] = precomputed_charts
-                    st.session_state[precomputed_cache_key] = current_precompute_key
-            
-            # Clear the pending task
-            del st.session_state['_pending_precompute']
         
         # Fallback: create empty chart with quadrants if no fig
         if not fig:
@@ -1846,8 +1944,9 @@ def main():
                 use_standard_jdk=use_standard_jdk_fallback
             )
             fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-            with st.session_state.chart_placeholder.container():
-                st.plotly_chart(fig, width='stretch', config={"displayModeBar": True}, key="rrg_empty_chart")
+            with chart_slot.container():
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_empty_chart")
+                st.checkbox("Enable Animation", key=animation_key)
     
     # RIGHT PANE - Selection Buttons and Lists
     with col_right:
@@ -1856,19 +1955,19 @@ def main():
         
         with btn_col1:
             btn_type = "primary" if st.session_state.active_tab == "Index" else "secondary"
-            if st.button("Index", key="btn_index", width='stretch', type=btn_type):
+            if st.button("Index", key="btn_index", width="stretch", type=btn_type):
                 st.session_state.active_tab = "Index"
                 st.rerun()
         
         with btn_col2:
             btn_type = "primary" if st.session_state.active_tab == "Stock" else "secondary"
-            if st.button("Stock", key="btn_stock", width='stretch', type=btn_type):
+            if st.button("Stock", key="btn_stock", width="stretch", type=btn_type):
                 st.session_state.active_tab = "Stock"
                 st.rerun()
         
         with btn_col3:
             btn_type = "primary" if st.session_state.active_tab == "ETF" else "secondary"
-            if st.button("ETF", key="btn_etf", width='stretch', type=btn_type):
+            if st.button("ETF", key="btn_etf", width="stretch", type=btn_type):
                 st.session_state.active_tab = "ETF"
                 # Force initialization of default ETFs before chart generation
                 # This ensures ETFs are populated before chart is generated
@@ -1892,7 +1991,12 @@ def main():
         if st.session_state.active_tab == "Index":
             # Search box for indices
             st.markdown("<h4 style='font-size: 1.0em; margin-bottom: 0.2em;'>Search Indices</h4>", unsafe_allow_html=True)
-            search_query = st.text_input("", key="search_index", placeholder="e.g., Nifty Bank, Nifty IT, Nifty 50", label_visibility="collapsed")
+            search_query = st.text_input(
+                "Search indices query",
+                key="search_index",
+                placeholder="e.g., Nifty Bank, Nifty IT, Nifty 50",
+                label_visibility="collapsed",
+            )
             
             if search_query and len(search_query.strip()) >= 1:
                 # Search and filter indices
@@ -1905,10 +2009,10 @@ def main():
                         index_options = {f"{idx['name']} ({idx['symbol']})": idx for idx in results}
                         st.markdown("<h4 style='font-size: 1.0em; margin-bottom: 0.2em;'>Select Indices</h4>", unsafe_allow_html=True)
                         selected_index_keys = st.multiselect(
-                            "",
+                            "Indices matching search",
                             options=list(index_options.keys()),
                             key="multiselect_indices_search",
-                            label_visibility="collapsed"
+                            label_visibility="collapsed",
                         )
                         
                         # Update selected indices
@@ -1930,12 +2034,12 @@ def main():
                 # Multi-select dropdown
                 st.markdown("<h4 style='font-size: 1.0em; margin-bottom: 0.2em;'>Select Indices</h4>", unsafe_allow_html=True)
                 selected_index_keys = st.multiselect(
-                    "",
+                    "Select indices",
                     options=list(index_options.keys()),
                     default=[f"{idx['name']} ({idx['symbol']})" for idx in st.session_state.selected_indices 
                             if f"{idx['name']} ({idx['symbol']})" in index_options],
                     key="multiselect_indices",
-                    label_visibility="collapsed"
+                    label_visibility="collapsed",
                 )
                 
                 # Update selected indices based on multiselect
@@ -2331,7 +2435,7 @@ def main():
                 
             if data_rows:
                 df_display = pd.DataFrame(data_rows)
-                st.dataframe(df_display, width='stretch')
+                st.dataframe(df_display, width="stretch")
             else:
                 st.info("No data available. Select items to generate RRG chart.")
         else:
@@ -2465,7 +2569,7 @@ def main():
             "Trading Impact": ["Earlier entry/exit", "Faster decisions", "Current market focus", "Fewer false signals"]
         }
         
-        st.dataframe(pd.DataFrame(comparison_data), width='stretch', hide_index=True)
+        st.dataframe(pd.DataFrame(comparison_data), width="stretch", hide_index=True)
         
         st.markdown("---")
         
@@ -2482,7 +2586,7 @@ def main():
                 "Shift period for ROC calculation (short-term momentum)"
             ]
         }
-        st.dataframe(pd.DataFrame(param_enhanced), width='stretch', hide_index=True)
+        st.dataframe(pd.DataFrame(param_enhanced), width="stretch", hide_index=True)
         
         st.markdown("**Standard JdK:**")
         param_standard = {
@@ -2494,7 +2598,7 @@ def main():
                 "Period for ROC calculation (weeks/days)"
             ]
         }
-        st.dataframe(pd.DataFrame(param_standard), width='stretch', hide_index=True)
+        st.dataframe(pd.DataFrame(param_standard), width="stretch", hide_index=True)
     
     with tab3:
         st.markdown("""
@@ -2521,6 +2625,10 @@ def main():
         3. Search and add indices, stocks, or ETFs from the right pane
         4. The chart updates automatically when selections change
     """)
+
+
+def main():
+    render_rrg_tab()
 
 
 if __name__ == "__main__":

@@ -41,6 +41,9 @@ Thumbs.db
 # Logs
 *.log
 
+# RRG candle cache (rebuilt from the broker)
+.cache/
+
 # Credentials (DO NOT COMMIT)
 config.json
 credentials.json

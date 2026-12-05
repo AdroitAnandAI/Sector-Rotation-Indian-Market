@@ -32,6 +32,7 @@ def fetch_scrip_master():
 BENCHMARK_TOKENS = {
     # Exact symbols from scrip master
     "Nifty 50": "99926000",
+    "Nifty 500": "99926004",
     "Nifty Bank": "99926009",
     "Nifty IT": "99926008",
     "Nifty Pharma": "99926023",
@@ -50,6 +51,8 @@ BENCHMARK_TOKENS = {
     "NIFTYMETAL-EQ": "99926030",
     # Also try without -EQ suffix
     "NIFTY50": "99926000",
+    "NIFTY500": "99926004",
+    "NIFTY 500": "99926004",
     "NIFTYBANK": "99926009",
     "NIFTYIT": "99926008",
     "NIFTYPHARMA": "99926023",

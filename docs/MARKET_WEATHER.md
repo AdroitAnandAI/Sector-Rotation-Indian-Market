@@ -71,6 +71,14 @@ States, in the order they are checked:
 
 Each sentence names that sector and uses its excess return, relative-strength change, and acceleration. Rank 1 is the highest RS-Ratio that day.
 
+## In the app
+
+The chart page has a view switch. **Current chart** is the existing display. **Market Weather** uses the same benchmark, timeframe, Enhanced parameters, and the names selected on the Index, Stock, or ETF list.
+
+The landscape is cached for that selection. Play and the date slider run in the browser, so they do not reload prices or recalculate the indicators. Choose a sector under the chart, or click its label, for excess return, relative price, RS-Ratio, RS-Momentum, acceleration, rank, and the three history lines.
+
+Market Weather stays on the Enhanced calculation. The Standard JDK setting keeps the existing chart and does not open this view.
+
 ## Phase status
 
-Phases 1 to 3 cover the landscape, the wind, and historical playback. Phase 4 places this view in the Streamlit app beside the existing chart.
+The landscape, wind, playback, and Streamlit view are on `feature/market-weather-viz`. This branch is not merged into main.

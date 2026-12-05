@@ -431,6 +431,7 @@ def _history_traces(shapes, universe: WeatherUniverse, phase: int, notes: dict) 
                 textposition="top center",
                 hovertext=[hover],
                 hoverinfo="text",
+                customdata=[[shape.symbol]],
                 showlegend=False,
                 name=f"label-{shape.symbol}",
             )

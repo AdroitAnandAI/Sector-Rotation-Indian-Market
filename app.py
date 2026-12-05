@@ -1267,6 +1267,113 @@ def generate_chart():
     return fig, items_data, calculator
 
 
+def _ensure_market_loader():
+    """Reuse the chart loader, and open a new one when the timeframe changed."""
+    current = st.session_state.get("timeframe", "weekly")
+    loader = st.session_state.loader
+    if loader is None or getattr(loader, "tf", None) != current:
+        if loader is not None:
+            try:
+                loader.close()
+            except Exception:
+                pass
+        st.session_state.loader = initialize_api_loader()
+    return st.session_state.loader
+
+
+def _selected_weather_items():
+    active = st.session_state.get("active_tab", "Index")
+    if active == "Index":
+        rows = st.session_state.get("selected_indices", [])
+    elif active == "Stock":
+        rows = st.session_state.get("selected_stocks", [])
+    else:
+        rows = st.session_state.get("selected_etfs", [])
+    items = []
+    for row in rows:
+        symbol = row.get("symbol")
+        if not symbol:
+            continue
+        items.append((symbol, row.get("name") or symbol, row.get("token")))
+    return items[:20]
+
+
+def _weather_price_book():
+    """Closes for the current selection, using the same loader as the chart."""
+    loader = _ensure_market_loader()
+    if loader is None:
+        st.warning("The data connection is not available, so the landscape cannot be built.")
+        return None
+    benchmark_name = st.session_state.get("benchmark_name", DEFAULT_BENCHMARK)
+    benchmark_symbol = BENCHMARKS.get(benchmark_name, BENCHMARKS[DEFAULT_BENCHMARK])
+    benchmark_token = get_token(benchmark_symbol)
+    if not benchmark_token:
+        st.warning(f"Benchmark {benchmark_symbol} has no token, so the landscape cannot be built.")
+        return None
+    benchmark_frame = get_stock_data(loader, benchmark_symbol, benchmark_token)
+    if benchmark_frame is None or benchmark_frame.empty:
+        st.warning(f"Benchmark {benchmark_symbol} price history was not returned.")
+        return None
+    benchmark = _naive_daily_index(benchmark_frame["Close"])
+    prices = {}
+    names = {}
+    omitted = []
+    for symbol, name, token in _selected_weather_items():
+        if not token or str(token).strip() == "" or str(token).lower() == "none":
+            token = get_token(symbol)
+        if not token:
+            omitted.append(name)
+            continue
+        frame = get_stock_data(loader, symbol, token)
+        if frame is None or frame.empty:
+            omitted.append(name)
+            continue
+        prices[symbol] = _naive_daily_index(frame["Close"])
+        names[symbol] = name
+    return prices, benchmark, names, benchmark_name, omitted
+
+
+def _render_market_weather(chart_slot):
+    """Market Weather uses the Enhanced readings already configured in the left pane."""
+    if st.session_state.get("computation_method", "Enhanced") == "Standard JDK":
+        chart_slot.warning(
+            "Market Weather uses the Enhanced calculation. "
+            "Switch Computation Method to Enhanced to open this view."
+        )
+        return
+    active = st.session_state.get("active_tab", "Index")
+    selected_rows = (
+        st.session_state.get("selected_indices", [])
+        if active == "Index"
+        else st.session_state.get("selected_stocks", [])
+        if active == "Stock"
+        else st.session_state.get("selected_etfs", [])
+    )
+    if len(selected_rows) > 20:
+        st.info("The landscape shows the first 20 selected names.")
+    book = _weather_price_book()
+    if book is None:
+        return
+    prices, benchmark, names, benchmark_name, omitted = book
+    if omitted:
+        st.warning("Not drawn: " + ", ".join(omitted))
+    if not prices:
+        chart_slot.info("Select at least one index, stock, or ETF.")
+        return
+    from market_weather.dashboard import render_weather_view
+
+    render_weather_view(
+        prices,
+        benchmark,
+        names,
+        benchmark_name,
+        timeframe=st.session_state.get("timeframe", "weekly"),
+        ema_roc_span=int(st.session_state.get("ema_roc_span", 14)),
+        roc_shift=int(st.session_state.get("roc_shift", 10)),
+        chart_slot=chart_slot,
+    )
+
+
 def render_rrg_tab():
     # Initialize default items will be called in middle pane before chart generation
     # This prevents double initialization and double chart generation
@@ -1539,359 +1646,380 @@ def render_rrg_tab():
     with col_middle:
         # Reserved first so the chart stays above the time slider. Filled after the figure exists.
         chart_slot = st.empty()
-        
-        # Always generate chart (auto-refresh) - chart will always be visible
-        active_tab = st.session_state.get('active_tab', 'Index')
-        
-        # Initialize default items if needed (only called once here to prevent double generation)
-        prev_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
-            len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
-            len(st.session_state.get('selected_etfs', []))
-        )
         initialize_default_items()
-        new_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
-            len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
-            len(st.session_state.get('selected_etfs', []))
-        )
-        
-        # If items were just initialized, clear cache to force regeneration
-        # Use a flag to prevent clearing cache multiple times in the same run
-        initialization_key = f"items_initialized_{active_tab}_{new_selected_count}"
-        if new_selected_count > prev_selected_count:
-            if st.session_state.get(initialization_key) != new_selected_count:
-                st.session_state.chart_cache_key = None
-                st.session_state.cached_chart = None
-                st.session_state.cached_items_data = None
-                st.session_state.cached_calculator = None
-                st.session_state[initialization_key] = new_selected_count
-        
-        # Create a cache key based on all factors that affect the chart
-        # This prevents regeneration when just searching (not selecting)
-        def get_chart_cache_key():
-            active_tab = st.session_state.get('active_tab', 'Index')
-            # Get selected items for active tab only
-            if active_tab == "Index":
-                selected_items = tuple(sorted([idx['symbol'] for idx in st.session_state.selected_indices]))
-            elif active_tab == "Stock":
-                selected_items = tuple(sorted([stock['symbol'] for stock in st.session_state.selected_stocks]))
-            else:  # ETF
-                selected_items = tuple(sorted([etf['symbol'] for etf in st.session_state.selected_etfs]))
-            
-            # NOTE: cutoff_date is NOT included in cache key
-            # We use precomputed charts for different dates, so cutoff_date changes don't trigger regeneration
-            # cutoff_date only affects which precomputed chart to display
-            
-            return (
-                active_tab,
-                selected_items,
-                st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
-                st.session_state.get('timeframe', 'weekly'),
-                st.session_state.get('tail_count', 8),
-                st.session_state.get('window', 14),
-                st.session_state.get('roc_shift', 10),
-                st.session_state.get('ema_roc_span', 14),
-                st.session_state.get('computation_method', 'Enhanced'),  # Include computation method in cache key
-                st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
-                # cutoff_date is NOT included - we use precomputed charts for different dates
-            )
-        
-        current_cache_key = get_chart_cache_key()
-        
-        # Only regenerate chart if cache key changed (selections or settings changed)
-        # Also regenerate if items were just initialized (new items added) or on first load
-        items_just_initialized = new_selected_count > prev_selected_count
-        is_first_load = not st.session_state.get("is_initialized", False)
-        has_items_but_no_chart = (new_selected_count > 0 and 
-                                  (st.session_state.cached_chart is None or 
-                                   st.session_state.chart_cache_key is None))
-        
-        # Force regeneration on first load if we have items, or if cache key doesn't match, or if chart is missing
-        # Also handle case where both cache keys are None (first load) - they match but we still need to generate
-        cache_keys_match = (st.session_state.chart_cache_key == current_cache_key and 
-                           st.session_state.chart_cache_key is not None)
-        # One saved result per tab and settings combination. Switching
-        # Index / Stock / ETF does not rebuild a chart that is already done.
-        # Redraw and the first load leave the cache key empty, so they rebuild.
-        result_cache = st.session_state.setdefault("rrg_result_cache", {})
-        explicit_regen = (
-            st.session_state.chart_cache_key is None
-            or items_just_initialized
-            or (is_first_load and new_selected_count > 0)
-        )
-        stored_result = None if explicit_regen else result_cache.get(current_cache_key)
 
-        if stored_result is not None:
-            fig, items_data, calculator, omitted, block = stored_result
-            st.session_state.cached_chart = fig
-            st.session_state.cached_items_data = items_data
-            st.session_state.cached_calculator = calculator
-            st.session_state.chart_cache_key = current_cache_key
-            st.session_state["rrg_chart_omitted"] = omitted
-            st.session_state["rrg_chart_block"] = block
-            if items_data:
-                for symbol, (rs_series, momentum_series, df) in items_data.items():
-                    if len(rs_series) > 0:
-                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                        all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                        st.session_state.available_dates = all_dates
-                        break
-        elif (not cache_keys_match or 
-            st.session_state.cached_chart is None or
-            items_just_initialized or
-            has_items_but_no_chart or
-            (is_first_load and new_selected_count > 0)):
-            # Preserve available_dates temporarily during regeneration
-            previous_available_dates = st.session_state.get('available_dates', [])
-            
-            # Reset animation state when chart is regenerated (but preserve available_dates)
-            # Don't clear available_dates - it will be repopulated by generate_chart() if needed
-            # Only clear if we're sure new data will be available
-            st.session_state.animation_date_index = None
-            st.session_state.is_animating = False
-            
-            with st.spinner(f"Generating RRG chart for {active_tab}..."):
-                fig, items_data, calculator = generate_chart()
-            
-            # If available_dates wasn't populated by generate_chart(), restore previous dates
-            # This ensures slider always has dates to work with
-            if not st.session_state.available_dates and previous_available_dates:
-                st.session_state.available_dates = previous_available_dates
-            # Also try to extract from items_data if still empty
-            elif not st.session_state.available_dates and items_data:
-                for symbol, (rs_series, momentum_series, df) in items_data.items():
-                    if len(rs_series) > 0:
-                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                        all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                        st.session_state.available_dates = all_dates
-                        break
-            
-            # Cache the chart
-            st.session_state.cached_chart = fig
-            st.session_state.cached_items_data = items_data
-            st.session_state.cached_calculator = calculator
-            st.session_state.chart_cache_key = current_cache_key
-            result_cache[current_cache_key] = (
-                fig,
-                items_data,
-                calculator,
-                list(st.session_state.get("rrg_chart_omitted") or []),
-                st.session_state.get("rrg_chart_block"),
+        view = st.radio(
+            "View",
+            ["Current chart", "Market Weather"],
+            horizontal=True,
+            key="viz_mode",
+        )
+        if view == "Market Weather":
+            _render_market_weather(chart_slot)
+        else:
+        
+            # Always generate chart (auto-refresh) - chart will always be visible
+            active_tab = st.session_state.get('active_tab', 'Index')
+        
+            # Initialize default items if needed (only called once here to prevent double generation)
+            prev_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
+                len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
+                len(st.session_state.get('selected_etfs', []))
             )
-            while len(result_cache) > 6:
-                result_cache.pop(next(iter(result_cache)))
+            initialize_default_items()
+            new_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
+                len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
+                len(st.session_state.get('selected_etfs', []))
+            )
+        
+            # If items were just initialized, clear cache to force regeneration
+            # Use a flag to prevent clearing cache multiple times in the same run
+            initialization_key = f"items_initialized_{active_tab}_{new_selected_count}"
+            if new_selected_count > prev_selected_count:
+                if st.session_state.get(initialization_key) != new_selected_count:
+                    st.session_state.chart_cache_key = None
+                    st.session_state.cached_chart = None
+                    st.session_state.cached_items_data = None
+                    st.session_state.cached_calculator = None
+                    st.session_state[initialization_key] = new_selected_count
+        
+            # Create a cache key based on all factors that affect the chart
+            # This prevents regeneration when just searching (not selecting)
+            def get_chart_cache_key():
+                active_tab = st.session_state.get('active_tab', 'Index')
+                # Get selected items for active tab only
+                if active_tab == "Index":
+                    selected_items = tuple(sorted([idx['symbol'] for idx in st.session_state.selected_indices]))
+                elif active_tab == "Stock":
+                    selected_items = tuple(sorted([stock['symbol'] for stock in st.session_state.selected_stocks]))
+                else:  # ETF
+                    selected_items = tuple(sorted([etf['symbol'] for etf in st.session_state.selected_etfs]))
             
-            # Mark as initialized AFTER chart is successfully generated
-            # This ensures first load detection works correctly
-            if is_first_load:
-                st.session_state.is_initialized = True
-        else:
-            # Use cached chart
-            fig = st.session_state.cached_chart
-            items_data = st.session_state.cached_items_data
-            calculator = st.session_state.cached_calculator
+                # NOTE: cutoff_date is NOT included in cache key
+                # We use precomputed charts for different dates, so cutoff_date changes don't trigger regeneration
+                # cutoff_date only affects which precomputed chart to display
             
-            # FIX: Always extract dates from cached items_data to ensure synchronization
-            if items_data:
-                # Extract dates from cached items_data
-                for symbol, (rs_series, momentum_series, df) in items_data.items():
-                    if len(rs_series) > 0:
-                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                        all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                        # Always update available_dates with dates from cached data
-                        st.session_state.available_dates = all_dates
-                        break
-        
-        # Animation using Plotly's built-in frames
-        available_dates = st.session_state.get('available_dates', [])
-        
-        # Get per-tab animation state
-        active_tab = st.session_state.get('active_tab', 'Index')
-        if active_tab == "Index":
-            animation_key = "use_animation_index"
-        elif active_tab == "Stock":
-            animation_key = "use_animation_stock"
-        else:  # ETF
-            animation_key = "use_animation_etf"
-        
-        # Initialize animation state for this tab if not exists
-        if animation_key not in st.session_state:
-            st.session_state[animation_key] = False
-        
-        # FIX 1: Always extract dates from items_data and update available_dates
-        # This ensures dates are always synchronized with current items_data
-        if items_data:
-            extracted_dates = []
-            for symbol, (rs_series, momentum_series, df) in items_data.items():
-                if len(rs_series) > 0:
-                    # Normalize dates to date-only (no time component) for consistent matching
-                    all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                    all_dates = [pd.Timestamp(d).normalize().to_pydatetime() if isinstance(d, pd.Timestamp) else pd.Timestamp(d).normalize().to_pydatetime() for d in all_dates]
-                    extracted_dates = all_dates
-                    break
-            
-            # ALWAYS update available_dates if we have extracted dates from items_data
-            # This ensures dates are always synchronized with current data
-            if extracted_dates:
-                st.session_state.available_dates = extracted_dates
-                available_dates = extracted_dates
-        
-        # Initialize cutoff_date key for this tab
-        cutoff_date_key = f"cutoff_date_{active_tab.lower()}"
-        if cutoff_date_key not in st.session_state:
-            st.session_state[cutoff_date_key] = None
-        
-        # Get per-tab animation state BEFORE chart creation
-        active_tab_for_animation = st.session_state.get('active_tab', 'Index')
-        if active_tab_for_animation == "Index":
-            animation_key = "use_animation_index"
-        elif active_tab_for_animation == "Stock":
-            animation_key = "use_animation_stock"
-        else:  # ETF
-            animation_key = "use_animation_etf"
-        
-        # Initialize animation state for this tab if not exists
-        if animation_key not in st.session_state:
-            st.session_state[animation_key] = False
-        
-        # Read the checkbox state before the chart is built. The checkbox itself is drawn
-        # under the chart, after this figure exists.
-        use_animation = bool(st.session_state.get(animation_key, False))
-        
-        # Generate colors map early so it's available for precomputation
-        colors = generate_unique_colors(len(items_data)) if items_data else []
-        colors_map = {symbol: colors[i] for i, symbol in enumerate(items_data.keys())} if items_data else {}
-        
-        # Time Period slider - positioned BEFORE chart generation to update cutoff_date first
-        cutoff_date = None
-        if available_dates and items_data:
-            # Filter available dates based on timeframe for slider
-            timeframe = st.session_state.get('timeframe', 'daily')
-            if timeframe == 'daily':
-                max_days = 180  # 6 months for daily charts
-            elif timeframe == 'weekly':
-                max_days = 365  # 1 year for weekly charts
-            else:  # monthly
-                max_days = 2190  # 6 years for monthly charts
-            
-            # Filter dates based on timeframe
-            filtered_dates = []
-            if available_dates:
-                latest_date = available_dates[-1]
-                if isinstance(latest_date, pd.Timestamp):
-                    latest_date = latest_date.to_pydatetime()
-                earliest_allowed = latest_date - timedelta(days=max_days)
-                
-                for d in available_dates:
-                    d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
-                    if d_dt >= earliest_allowed:
-                        filtered_dates.append(d_dt)
-            
-            if not filtered_dates and available_dates:
-                filtered_dates = available_dates
-            
-            # Create slider for time period selection
-            if filtered_dates:
-                # Initialize slider index if not set
-                slider_index_key = f"time_period_slider_index_{active_tab.lower()}"
-                if slider_index_key not in st.session_state:
-                    st.session_state[slider_index_key] = len(filtered_dates) - 1
-                
-                # Ensure index is within bounds
-                max_index = len(filtered_dates) - 1
-                if st.session_state[slider_index_key] > max_index:
-                    st.session_state[slider_index_key] = max_index
-                elif st.session_state[slider_index_key] < 0:
-                    st.session_state[slider_index_key] = 0
-                
-                # Create date labels for slider
-                date_labels = [d.strftime('%d %b %Y') for d in filtered_dates]
-                
-                # Time Period slider
-                selected_index = st.select_slider(
-                    "Time Period",
-                    options=list(range(len(filtered_dates))),
-                    value=st.session_state[slider_index_key],
-                    format_func=lambda x: date_labels[x] if x < len(date_labels) else "",
-                    key=f"time_period_slider_{active_tab.lower()}"
+                return (
+                    active_tab,
+                    selected_items,
+                    st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
+                    st.session_state.get('timeframe', 'weekly'),
+                    st.session_state.get('tail_count', 8),
+                    st.session_state.get('window', 14),
+                    st.session_state.get('roc_shift', 10),
+                    st.session_state.get('ema_roc_span', 14),
+                    st.session_state.get('computation_method', 'Enhanced'),  # Include computation method in cache key
+                    st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
+                    # cutoff_date is NOT included - we use precomputed charts for different dates
                 )
-                
-                # Update session state and cutoff_date
-                st.session_state[slider_index_key] = selected_index
-                if selected_index < len(filtered_dates):
-                    selected_date = filtered_dates[selected_index]
-                    # Normalize the date to remove time component for exact matching
-                    if isinstance(selected_date, pd.Timestamp):
-                        selected_date = selected_date.normalize()
-                    else:
-                        selected_date = pd.Timestamp(selected_date).normalize()
-                    st.session_state[cutoff_date_key] = selected_date
-                    cutoff_date = selected_date
-                else:
-                    # Use stored cutoff_date if slider index is invalid
-                    cutoff_date = st.session_state.get(cutoff_date_key, None)
-        else:
-            # No slider available, use stored cutoff_date or None
-            cutoff_date = st.session_state.get(cutoff_date_key, None)
         
-        # Create chart based on animation state
-        if available_dates and items_data and use_animation:
-            # Create animated chart with Plotly frames
-            tail_count = st.session_state.get('tail_count', 8)
+            current_cache_key = get_chart_cache_key()
+        
+            # Only regenerate chart if cache key changed (selections or settings changed)
+            # Also regenerate if items were just initialized (new items added) or on first load
+            items_just_initialized = new_selected_count > prev_selected_count
+            is_first_load = not st.session_state.get("is_initialized", False)
+            has_items_but_no_chart = (new_selected_count > 0 and 
+                                      (st.session_state.cached_chart is None or 
+                                       st.session_state.chart_cache_key is None))
+        
+            # Force regeneration on first load if we have items, or if cache key doesn't match, or if chart is missing
+            # Also handle case where both cache keys are None (first load) - they match but we still need to generate
+            cache_keys_match = (st.session_state.chart_cache_key == current_cache_key and 
+                               st.session_state.chart_cache_key is not None)
+            # One saved result per tab and settings combination. Switching
+            # Index / Stock / ETF does not rebuild a chart that is already done.
+            # Redraw and the first load leave the cache key empty, so they rebuild.
+            result_cache = st.session_state.setdefault("rrg_result_cache", {})
+            explicit_regen = (
+                st.session_state.chart_cache_key is None
+                or items_just_initialized
+                or (is_first_load and new_selected_count > 0)
+            )
+            stored_result = None if explicit_regen else result_cache.get(current_cache_key)
+
+            if stored_result is not None:
+                fig, items_data, calculator, omitted, block = stored_result
+                st.session_state.cached_chart = fig
+                st.session_state.cached_items_data = items_data
+                st.session_state.cached_calculator = calculator
+                st.session_state.chart_cache_key = current_cache_key
+                st.session_state["rrg_chart_omitted"] = omitted
+                st.session_state["rrg_chart_block"] = block
+                if items_data:
+                    for symbol, (rs_series, momentum_series, df) in items_data.items():
+                        if len(rs_series) > 0:
+                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
+                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
+                            st.session_state.available_dates = all_dates
+                            break
+            elif (not cache_keys_match or 
+                st.session_state.cached_chart is None or
+                items_just_initialized or
+                has_items_but_no_chart or
+                (is_first_load and new_selected_count > 0)):
+                # Preserve available_dates temporarily during regeneration
+                previous_available_dates = st.session_state.get('available_dates', [])
             
-            # Filter available dates based on timeframe for animation
-            timeframe = st.session_state.get('timeframe', 'daily')
-            if timeframe == 'daily':
-                max_days = 180  # 6 months for daily charts
-            elif timeframe == 'weekly':
-                max_days = 365  # 1 year for weekly charts
-            else:  # monthly
-                max_days = 2190  # 6 years for monthly charts
+                # Reset animation state when chart is regenerated (but preserve available_dates)
+                # Don't clear available_dates - it will be repopulated by generate_chart() if needed
+                # Only clear if we're sure new data will be available
+                st.session_state.animation_date_index = None
+                st.session_state.is_animating = False
             
-            filtered_available_dates = []
-            if available_dates:
-                latest_date = available_dates[-1]
-                if isinstance(latest_date, pd.Timestamp):
-                    latest_date = latest_date.to_pydatetime()
-                earliest_allowed = latest_date - timedelta(days=max_days)
-                
-                for d in available_dates:
-                    d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
-                    if d_dt >= earliest_allowed:
-                        filtered_available_dates.append(d_dt)
+                with st.spinner(f"Generating RRG chart for {active_tab}..."):
+                    fig, items_data, calculator = generate_chart()
             
-            if not filtered_available_dates and available_dates:
-                filtered_available_dates = available_dates
+                # If available_dates wasn't populated by generate_chart(), restore previous dates
+                # This ensures slider always has dates to work with
+                if not st.session_state.available_dates and previous_available_dates:
+                    st.session_state.available_dates = previous_available_dates
+                # Also try to extract from items_data if still empty
+                elif not st.session_state.available_dates and items_data:
+                    for symbol, (rs_series, momentum_series, df) in items_data.items():
+                        if len(rs_series) > 0:
+                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
+                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
+                            st.session_state.available_dates = all_dates
+                            break
             
-            with st.spinner("Preparing animation frames..."):
-                fig = create_rrg_chart_with_animation(
+                # Cache the chart
+                st.session_state.cached_chart = fig
+                st.session_state.cached_items_data = items_data
+                st.session_state.cached_calculator = calculator
+                st.session_state.chart_cache_key = current_cache_key
+                result_cache[current_cache_key] = (
+                    fig,
                     items_data,
                     calculator,
-                    tail_count=tail_count,
-                    colors_map=colors_map,
-                    filtered_dates=filtered_available_dates
+                    list(st.session_state.get("rrg_chart_omitted") or []),
+                    st.session_state.get("rrg_chart_block"),
                 )
-        else:
-            # Create static chart with cutoff date
-            # Try to use precomputed chart if available
-            precomputed_charts_key = f"precomputed_charts_{active_tab.lower()}"
-            precomputed_cache_key = f"precomputed_cache_key_{active_tab.lower()}"
-            # A chart built for a previous Selected Items list must not replace the new one.
-            precomputed_matches = (
-                st.session_state.get(precomputed_cache_key) == _rrg_precompute_key(items_data)
-            )
-            if cutoff_date and precomputed_matches and precomputed_charts_key in st.session_state:
-                # Normalize cutoff_date for lookup
-                if isinstance(cutoff_date, pd.Timestamp):
-                    cutoff_key = cutoff_date.normalize()
-                else:
-                    cutoff_key = pd.Timestamp(cutoff_date).normalize()
+                while len(result_cache) > 6:
+                    result_cache.pop(next(iter(result_cache)))
+            
+                # Mark as initialized AFTER chart is successfully generated
+                # This ensures first load detection works correctly
+                if is_first_load:
+                    st.session_state.is_initialized = True
+            else:
+                # Use cached chart
+                fig = st.session_state.cached_chart
+                items_data = st.session_state.cached_items_data
+                calculator = st.session_state.cached_calculator
+            
+                # FIX: Always extract dates from cached items_data to ensure synchronization
+                if items_data:
+                    # Extract dates from cached items_data
+                    for symbol, (rs_series, momentum_series, df) in items_data.items():
+                        if len(rs_series) > 0:
+                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
+                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
+                            # Always update available_dates with dates from cached data
+                            st.session_state.available_dates = all_dates
+                            break
+        
+            # Animation using Plotly's built-in frames
+            available_dates = st.session_state.get('available_dates', [])
+        
+            # Get per-tab animation state
+            active_tab = st.session_state.get('active_tab', 'Index')
+            if active_tab == "Index":
+                animation_key = "use_animation_index"
+            elif active_tab == "Stock":
+                animation_key = "use_animation_stock"
+            else:  # ETF
+                animation_key = "use_animation_etf"
+        
+            # Initialize animation state for this tab if not exists
+            if animation_key not in st.session_state:
+                st.session_state[animation_key] = False
+        
+            # FIX 1: Always extract dates from items_data and update available_dates
+            # This ensures dates are always synchronized with current items_data
+            if items_data:
+                extracted_dates = []
+                for symbol, (rs_series, momentum_series, df) in items_data.items():
+                    if len(rs_series) > 0:
+                        # Normalize dates to date-only (no time component) for consistent matching
+                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
+                        all_dates = [pd.Timestamp(d).normalize().to_pydatetime() if isinstance(d, pd.Timestamp) else pd.Timestamp(d).normalize().to_pydatetime() for d in all_dates]
+                        extracted_dates = all_dates
+                        break
+            
+                # ALWAYS update available_dates if we have extracted dates from items_data
+                # This ensures dates are always synchronized with current data
+                if extracted_dates:
+                    st.session_state.available_dates = extracted_dates
+                    available_dates = extracted_dates
+        
+            # Initialize cutoff_date key for this tab
+            cutoff_date_key = f"cutoff_date_{active_tab.lower()}"
+            if cutoff_date_key not in st.session_state:
+                st.session_state[cutoff_date_key] = None
+        
+            # Get per-tab animation state BEFORE chart creation
+            active_tab_for_animation = st.session_state.get('active_tab', 'Index')
+            if active_tab_for_animation == "Index":
+                animation_key = "use_animation_index"
+            elif active_tab_for_animation == "Stock":
+                animation_key = "use_animation_stock"
+            else:  # ETF
+                animation_key = "use_animation_etf"
+        
+            # Initialize animation state for this tab if not exists
+            if animation_key not in st.session_state:
+                st.session_state[animation_key] = False
+        
+            # Read the checkbox state before the chart is built. The checkbox itself is drawn
+            # under the chart, after this figure exists.
+            use_animation = bool(st.session_state.get(animation_key, False))
+        
+            # Generate colors map early so it's available for precomputation
+            colors = generate_unique_colors(len(items_data)) if items_data else []
+            colors_map = {symbol: colors[i] for i, symbol in enumerate(items_data.keys())} if items_data else {}
+        
+            # Time Period slider - positioned BEFORE chart generation to update cutoff_date first
+            cutoff_date = None
+            if available_dates and items_data:
+                # Filter available dates based on timeframe for slider
+                timeframe = st.session_state.get('timeframe', 'daily')
+                if timeframe == 'daily':
+                    max_days = 180  # 6 months for daily charts
+                elif timeframe == 'weekly':
+                    max_days = 365  # 1 year for weekly charts
+                else:  # monthly
+                    max_days = 2190  # 6 years for monthly charts
+            
+                # Filter dates based on timeframe
+                filtered_dates = []
+                if available_dates:
+                    latest_date = available_dates[-1]
+                    if isinstance(latest_date, pd.Timestamp):
+                        latest_date = latest_date.to_pydatetime()
+                    earliest_allowed = latest_date - timedelta(days=max_days)
                 
-                precomputed_charts = st.session_state[precomputed_charts_key]
-                if cutoff_key in precomputed_charts:
-                    # Use precomputed chart - instant update!
-                    fig = precomputed_charts[cutoff_key]
+                    for d in available_dates:
+                        d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
+                        if d_dt >= earliest_allowed:
+                            filtered_dates.append(d_dt)
+            
+                if not filtered_dates and available_dates:
+                    filtered_dates = available_dates
+            
+                # Create slider for time period selection
+                if filtered_dates:
+                    # Initialize slider index if not set
+                    slider_index_key = f"time_period_slider_index_{active_tab.lower()}"
+                    if slider_index_key not in st.session_state:
+                        st.session_state[slider_index_key] = len(filtered_dates) - 1
+                
+                    # Ensure index is within bounds
+                    max_index = len(filtered_dates) - 1
+                    if st.session_state[slider_index_key] > max_index:
+                        st.session_state[slider_index_key] = max_index
+                    elif st.session_state[slider_index_key] < 0:
+                        st.session_state[slider_index_key] = 0
+                
+                    # Create date labels for slider
+                    date_labels = [d.strftime('%d %b %Y') for d in filtered_dates]
+                
+                    # Time Period slider
+                    selected_index = st.select_slider(
+                        "Time Period",
+                        options=list(range(len(filtered_dates))),
+                        value=st.session_state[slider_index_key],
+                        format_func=lambda x: date_labels[x] if x < len(date_labels) else "",
+                        key=f"time_period_slider_{active_tab.lower()}"
+                    )
+                
+                    # Update session state and cutoff_date
+                    st.session_state[slider_index_key] = selected_index
+                    if selected_index < len(filtered_dates):
+                        selected_date = filtered_dates[selected_index]
+                        # Normalize the date to remove time component for exact matching
+                        if isinstance(selected_date, pd.Timestamp):
+                            selected_date = selected_date.normalize()
+                        else:
+                            selected_date = pd.Timestamp(selected_date).normalize()
+                        st.session_state[cutoff_date_key] = selected_date
+                        cutoff_date = selected_date
+                    else:
+                        # Use stored cutoff_date if slider index is invalid
+                        cutoff_date = st.session_state.get(cutoff_date_key, None)
+            else:
+                # No slider available, use stored cutoff_date or None
+                cutoff_date = st.session_state.get(cutoff_date_key, None)
+        
+            # Create chart based on animation state
+            if available_dates and items_data and use_animation:
+                # Create animated chart with Plotly frames
+                tail_count = st.session_state.get('tail_count', 8)
+            
+                # Filter available dates based on timeframe for animation
+                timeframe = st.session_state.get('timeframe', 'daily')
+                if timeframe == 'daily':
+                    max_days = 180  # 6 months for daily charts
+                elif timeframe == 'weekly':
+                    max_days = 365  # 1 year for weekly charts
+                else:  # monthly
+                    max_days = 2190  # 6 years for monthly charts
+            
+                filtered_available_dates = []
+                if available_dates:
+                    latest_date = available_dates[-1]
+                    if isinstance(latest_date, pd.Timestamp):
+                        latest_date = latest_date.to_pydatetime()
+                    earliest_allowed = latest_date - timedelta(days=max_days)
+                
+                    for d in available_dates:
+                        d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
+                        if d_dt >= earliest_allowed:
+                            filtered_available_dates.append(d_dt)
+            
+                if not filtered_available_dates and available_dates:
+                    filtered_available_dates = available_dates
+            
+                with st.spinner("Preparing animation frames..."):
+                    fig = create_rrg_chart_with_animation(
+                        items_data,
+                        calculator,
+                        tail_count=tail_count,
+                        colors_map=colors_map,
+                        filtered_dates=filtered_available_dates
+                    )
+            else:
+                # Create static chart with cutoff date
+                # Try to use precomputed chart if available
+                precomputed_charts_key = f"precomputed_charts_{active_tab.lower()}"
+                precomputed_cache_key = f"precomputed_cache_key_{active_tab.lower()}"
+                # A chart built for a previous Selected Items list must not replace the new one.
+                precomputed_matches = (
+                    st.session_state.get(precomputed_cache_key) == _rrg_precompute_key(items_data)
+                )
+                if cutoff_date and precomputed_matches and precomputed_charts_key in st.session_state:
+                    # Normalize cutoff_date for lookup
+                    if isinstance(cutoff_date, pd.Timestamp):
+                        cutoff_key = cutoff_date.normalize()
+                    else:
+                        cutoff_key = pd.Timestamp(cutoff_date).normalize()
+                
+                    precomputed_charts = st.session_state[precomputed_charts_key]
+                    if cutoff_key in precomputed_charts:
+                        # Use precomputed chart - instant update!
+                        fig = precomputed_charts[cutoff_key]
+                    else:
+                        # Fallback to generating chart if precomputed not available
+                        fig = create_rrg_chart(
+                            items_data,
+                            None,
+                            calculator,
+                            tail_count=st.session_state.get('tail_count', 8),
+                            colors_map=colors_map,
+                            cutoff_date=cutoff_date
+                        )
                 else:
-                    # Fallback to generating chart if precomputed not available
+                    # No precomputed charts available, generate normally
                     fig = create_rrg_chart(
                         items_data,
                         None,
@@ -1900,53 +2028,43 @@ def render_rrg_tab():
                         colors_map=colors_map,
                         cutoff_date=cutoff_date
                     )
-            else:
-                # No precomputed charts available, generate normally
-                fig = create_rrg_chart(
-                    items_data,
-                    None,
-                    calculator,
-                    tail_count=st.session_state.get('tail_count', 8),
-                    colors_map=colors_map,
-                    cutoff_date=cutoff_date
-                )
         
-        # Always display chart (even if empty, shows quadrants)
-        if fig:
-            with chart_slot.container():
-                st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_chart")
-                _rrg_block = st.session_state.get("rrg_chart_block")
-                _rrg_omitted = st.session_state.get("rrg_chart_omitted") or []
-                if _rrg_block:
-                    st.warning(_rrg_block)
-                elif _rrg_omitted:
-                    st.warning("Not drawn: " + ", ".join(_rrg_omitted))
-                st.checkbox("Enable Animation", key=animation_key)
-            st.session_state.current_items_data = items_data
-            st.session_state.current_calculator = calculator
+            # Always display chart (even if empty, shows quadrants)
+            if fig:
+                with chart_slot.container():
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_chart")
+                    _rrg_block = st.session_state.get("rrg_chart_block")
+                    _rrg_omitted = st.session_state.get("rrg_chart_omitted") or []
+                    if _rrg_block:
+                        st.warning(_rrg_block)
+                    elif _rrg_omitted:
+                        st.warning("Not drawn: " + ", ".join(_rrg_omitted))
+                    st.checkbox("Enable Animation", key=animation_key)
+                st.session_state.current_items_data = items_data
+                st.session_state.current_calculator = calculator
         
-        # Fallback: create empty chart with quadrants if no fig
-        if not fig:
-            # Get computation method for fallback calculator
-            use_standard_jdk_fallback = st.session_state.get('computation_method', 'Enhanced') == 'Standard JDK'
-            roc_shift_fallback = st.session_state.get('roc_shift', 10)
-            if use_standard_jdk_fallback:
-                standard_period_fallback = roc_shift_fallback
-            else:
-                standard_period_fallback = st.session_state.get('roc_period', 20)  # Deprecated, kept for compatibility
+            # Fallback: create empty chart with quadrants if no fig
+            if not fig:
+                # Get computation method for fallback calculator
+                use_standard_jdk_fallback = st.session_state.get('computation_method', 'Enhanced') == 'Standard JDK'
+                roc_shift_fallback = st.session_state.get('roc_shift', 10)
+                if use_standard_jdk_fallback:
+                    standard_period_fallback = roc_shift_fallback
+                else:
+                    standard_period_fallback = st.session_state.get('roc_period', 20)  # Deprecated, kept for compatibility
             
-            calculator = RRGCalculator(
-                window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
-                period=standard_period_fallback,
-                ema_span=14,  # Deprecated, kept for compatibility
-                roc_shift=roc_shift_fallback,
-                ema_roc_span=st.session_state.get('ema_roc_span', 14),  # m: used for EMA_RS span, RS_Ratio rolling mean, and EMA_ROC span
-                use_standard_jdk=use_standard_jdk_fallback
-            )
-            fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-            with chart_slot.container():
-                st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_empty_chart")
-                st.checkbox("Enable Animation", key=animation_key)
+                calculator = RRGCalculator(
+                    window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
+                    period=standard_period_fallback,
+                    ema_span=14,  # Deprecated, kept for compatibility
+                    roc_shift=roc_shift_fallback,
+                    ema_roc_span=st.session_state.get('ema_roc_span', 14),  # m: used for EMA_RS span, RS_Ratio rolling mean, and EMA_ROC span
+                    use_standard_jdk=use_standard_jdk_fallback
+                )
+                fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
+                with chart_slot.container():
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_empty_chart")
+                    st.checkbox("Enable Animation", key=animation_key)
     
     # RIGHT PANE - Selection Buttons and Lists
     with col_right:

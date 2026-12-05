@@ -144,11 +144,16 @@ def excess_return(
     return excess.where(span_days <= max_span)
 
 
+def bar_change(series: pd.Series, gap_limit_days: int) -> pd.Series:
+    """Change from the previous bar. A calendar gap stays missing."""
+    delta_days = pd.Series(series.index, index=series.index).diff().dt.days
+    consecutive = delta_days.notna() & (delta_days > 0) & (delta_days <= gap_limit_days)
+    return series.diff().where(consecutive)
+
+
 def rs_acceleration(momentum: pd.Series, gap_limit_days: int) -> pd.Series:
     """Change in RS-Momentum from the previous bar. A calendar gap stays missing."""
-    delta_days = pd.Series(momentum.index, index=momentum.index).diff().dt.days
-    consecutive = delta_days.notna() & (delta_days > 0) & (delta_days <= gap_limit_days)
-    return momentum.diff().where(consecutive)
+    return bar_change(momentum, gap_limit_days)
 
 
 def orientation_from_excess(excess: float, neutral: float) -> int:
@@ -292,6 +297,7 @@ def build_universe(
                 "rs_ratio": rs_ratio,
                 "rs_momentum": rs_momentum,
                 "rs_acceleration": rs_acceleration(rs_momentum, config.gap_limit_days),
+                "rs_change": bar_change(rs_ratio, config.gap_limit_days),
             },
             index=joined.index,
         )

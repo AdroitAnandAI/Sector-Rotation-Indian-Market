@@ -56,6 +56,21 @@ Arrows circulate on the ground rings.
 
 The loop is the same every time it is replayed. Playing the wind does not advance the historical date.
 
+## Playback and rotation
+
+The slider and Play control walk completed dates only. Between the wind steps of one date, height, width, colour, and the printed numbers stay on that date. The next date is the next completed bar, not an invented price.
+
+States, in the order they are checked:
+
+* Losing Momentum: RS-Ratio above 100 and RS-Momentum falling.
+* Established Strength: RS-Ratio and RS-Momentum above 100, held for several bars, and not in Losing Momentum.
+* Emerging Strength: RS-Ratio rising, RS-Momentum above 100, and RS-Momentum accelerating.
+* Recovering: RS-Ratio below 100, RS-Momentum still at or below 100, and that momentum turning up.
+* Deteriorating Strength: RS-Ratio falling, RS-Momentum below 100, and RS-Ratio rank worsening.
+* Neutral/Transitioning: anything else.
+
+Each sentence names that sector and uses its excess return, relative-strength change, and acceleration. Rank 1 is the highest RS-Ratio that day.
+
 ## Phase status
 
-Phase 1 is the static landscape. Phase 2 adds the looping wind on that landscape. Historical playback, rotation sentences, and the Streamlit panel come next.
+Phases 1 to 3 cover the landscape, the wind, and historical playback. Phase 4 places this view in the Streamlit app beside the existing chart.

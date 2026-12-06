@@ -191,6 +191,27 @@ if 'use_animation_etf' not in st.session_state:
     st.session_state.use_animation_etf = False
 
 
+def _drop_widget_entry(widget_key: str, symbol: str) -> None:
+    """Drop one label from a multiselect before that widget is created again."""
+    chosen = st.session_state.get(widget_key)
+    if not isinstance(chosen, list):
+        return
+    marker = f"({symbol})"
+    st.session_state[widget_key] = [entry for entry in chosen if not str(entry).endswith(marker)]
+
+
+def _forget_selected(collection_key: str, symbol: str, *widget_keys: str) -> None:
+    """Remove a name from the selection and from the controls that would put it back."""
+    items = st.session_state.get(collection_key, [])
+    st.session_state[collection_key] = [item for item in items if item.get("symbol") != symbol]
+    st.session_state[f"{collection_key}_customized"] = True
+    for widget_key in widget_keys:
+        _drop_widget_entry(widget_key, symbol)
+    st.session_state.pop("flight_scene_cache", None)
+    st.session_state.chart_cache_key = None
+    st.session_state.pop("weather_cache", None)
+
+
 def initialize_default_items():
     """Initialize default items based on active tab"""
     active_tab = st.session_state.get('active_tab', 'Index')
@@ -199,8 +220,13 @@ def initialize_default_items():
     if 'timeframe' not in st.session_state:
         st.session_state.timeframe = 'weekly'
     
-    # Initialize indices if Index tab is active and no indices selected
-    if active_tab == "Index" and not st.session_state.selected_indices:
+    # Initialize indices if Index tab is active and no indices selected.
+    # Once the user has edited the list, an empty selection stays empty.
+    if (
+        active_tab == "Index"
+        and not st.session_state.selected_indices
+        and not st.session_state.get("selected_indices_customized")
+    ):
         try:
             all_indices = get_indices()
             major_indices_dict = {}
@@ -247,7 +273,11 @@ def initialize_default_items():
             pass
     
     # Initialize stocks if Stock tab is active and no stocks selected
-    elif active_tab == "Stock" and not st.session_state.selected_stocks:
+    elif (
+        active_tab == "Stock"
+        and not st.session_state.selected_stocks
+        and not st.session_state.get("selected_stocks_customized")
+    ):
         try:
             all_stocks = get_stocks()
             for default_symbol in DEFAULT_STOCKS:
@@ -259,7 +289,11 @@ def initialize_default_items():
             pass
     
     # Initialize ETFs if ETF tab is active and no ETFs selected
-    elif active_tab == "ETF" and not st.session_state.selected_etfs:
+    elif (
+        active_tab == "ETF"
+        and not st.session_state.selected_etfs
+        and not st.session_state.get("selected_etfs_customized")
+    ):
         try:
             all_etfs = get_etfs()
             for default_symbol in DEFAULT_ETFS:
@@ -1374,9 +1408,52 @@ def _render_market_weather(chart_slot):
     )
 
 
+def _render_flight_dynamics(chart_slot):
+    """Flight Dynamics uses the Enhanced readings already configured in the left pane."""
+    if st.session_state.get("computation_method", "Enhanced") == "Standard JDK":
+        chart_slot.warning(
+            "Financial Flight Dynamics uses the Enhanced calculation. "
+            "Switch Computation Method to Enhanced to open this view."
+        )
+        return
+    active = st.session_state.get("active_tab", "Index")
+    selected_rows = (
+        st.session_state.get("selected_indices", [])
+        if active == "Index"
+        else st.session_state.get("selected_stocks", [])
+        if active == "Stock"
+        else st.session_state.get("selected_etfs", [])
+    )
+    if len(selected_rows) > 20:
+        st.info("The landscape shows the first 20 selected names.")
+    book = _weather_price_book()
+    if book is None:
+        return
+    prices, benchmark, names, benchmark_name, omitted = book
+    if omitted:
+        st.warning("Not drawn: " + ", ".join(omitted))
+    if not prices:
+        chart_slot.info("Select at least one index, stock, or ETF.")
+        return
+    from flight_dynamics.dashboard import render_flight_view
+
+    render_flight_view(
+        prices,
+        benchmark,
+        names,
+        benchmark_name,
+        timeframe=st.session_state.get("timeframe", "weekly"),
+        ema_roc_span=int(st.session_state.get("ema_roc_span", 14)),
+        roc_shift=int(st.session_state.get("roc_shift", 10)),
+        chart_slot=chart_slot,
+        tail_count=int(st.session_state.get("tail_count", 8)),
+    )
+
+
 def render_rrg_tab():
-    # Initialize default items will be called in middle pane before chart generation
-    # This prevents double initialization and double chart generation
+    # Fill the default names before the selection control is created, so an empty
+    # control does not wipe those names and then have them added back.
+    initialize_default_items()
 
     # User navigated from another app section → force a fresh chart (same as "Redraw RRG").
     if st.session_state.pop("rrg_pending_generate", False):
@@ -1402,7 +1479,7 @@ def render_rrg_tab():
     # Initialize loader (will be done in generate_chart if needed)
     
     # Three-column layout
-    col_left, col_middle, col_right = st.columns([2, 5, 2])
+    col_left, col_middle, col_right = st.columns([1.7, 5.6, 1.7])
     
     # LEFT PANE - Chart Settings
     with col_left:
@@ -1650,12 +1727,14 @@ def render_rrg_tab():
 
         view = st.radio(
             "View",
-            ["Current chart", "Market Weather"],
+            ["Current chart", "Market Weather", "Financial Flight Dynamics"],
             horizontal=True,
             key="viz_mode",
         )
         if view == "Market Weather":
             _render_market_weather(chart_slot)
+        elif view == "Financial Flight Dynamics":
+            _render_flight_dynamics(chart_slot)
         else:
         
             # Always generate chart (auto-refresh) - chart will always be visible
@@ -2181,7 +2260,10 @@ def render_rrg_tab():
                 ]
                 if len(new_list) != len(st.session_state.selected_indices):
                     selection_changed = True
+                    st.session_state.selected_indices_customized = True
                 st.session_state.selected_indices = new_list
+                if selection_changed:
+                    st.session_state.pop("flight_scene_cache", None)
                 
                 if selection_changed:
                     st.rerun()
@@ -2444,7 +2526,10 @@ def render_rrg_tab():
                 ]
                 if len(new_list) != len(st.session_state.selected_etfs):
                     selection_changed = True
+                    st.session_state.selected_etfs_customized = True
                 st.session_state.selected_etfs = new_list
+                if selection_changed:
+                    st.session_state.pop("flight_scene_cache", None)
                 
                 if selection_changed:
                     st.rerun()
@@ -2464,9 +2549,17 @@ def render_rrg_tab():
                         with col_name:
                             st.write(f"• {idx['name']} ({idx['symbol']})")
                         with col_btn:
-                            if st.button("❌", key=f"rm_idx_{idx['symbol']}"):
-                                st.session_state.selected_indices.remove(idx)
-                                st.rerun()
+                            st.button(
+                                "❌",
+                                key=f"rm_idx_{idx['symbol']}",
+                                on_click=_forget_selected,
+                                args=(
+                                    "selected_indices",
+                                    idx["symbol"],
+                                    "multiselect_indices",
+                                    "multiselect_indices_search",
+                                ),
+                            )
             else:
                 st.info("No indices selected")
         
@@ -2479,9 +2572,12 @@ def render_rrg_tab():
                         with col_name:
                             st.write(f"• {stock['name']} ({stock['symbol']})")
                         with col_btn:
-                            if st.button("❌", key=f"rm_stock_{stock['symbol']}"):
-                                st.session_state.selected_stocks.remove(stock)
-                                st.rerun()
+                            st.button(
+                                "❌",
+                                key=f"rm_stock_{stock['symbol']}",
+                                on_click=_forget_selected,
+                                args=("selected_stocks", stock["symbol"], "multiselect_stocks_search"),
+                            )
             else:
                 st.info("No stocks selected")
         
@@ -2494,9 +2590,12 @@ def render_rrg_tab():
                         with col_name:
                             st.write(f"• {etf['name']} ({etf['symbol']})")
                         with col_btn:
-                            if st.button("❌", key=f"rm_etf_{etf['symbol']}"):
-                                st.session_state.selected_etfs.remove(etf)
-                                st.rerun()
+                            st.button(
+                                "❌",
+                                key=f"rm_etf_{etf['symbol']}",
+                                on_click=_forget_selected,
+                                args=("selected_etfs", etf["symbol"], "multiselect_etfs", "multiselect_etfs_search"),
+                            )
             else:
                 st.info("No ETFs selected")
 

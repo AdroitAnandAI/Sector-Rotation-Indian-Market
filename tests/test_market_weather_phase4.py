@@ -73,7 +73,7 @@ def test_cache_token_changes_when_the_last_close_changes():
 
 def test_app_keeps_the_existing_chart_beside_the_weather_view():
     source = Path("app.py").read_text()
-    assert '["Current chart", "Market Weather"]' in source
+    assert '["Current chart", "Market Weather", "Financial Flight Dynamics"]' in source
     assert "create_rrg_chart(" in source
     assert "sipmanager" not in source
     assert "placetrade" not in source

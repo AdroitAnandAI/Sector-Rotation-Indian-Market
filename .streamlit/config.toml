@@ -1,5 +1,5 @@
 [global]
-# Disable widget state duplication warning
-# This prevents UI warning messages about session state values being set for widgets
+# Hide the widget-state duplication warning.
+# Some controls are given a value in session state on purpose.
 disableWidgetStateDuplicationWarning = true
 

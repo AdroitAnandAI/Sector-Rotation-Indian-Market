@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from flight_dynamics.regions import REGIONS, classify_region, plane_note
-from flight_dynamics.scene_model import (
+from sector_rotation_dynamics.regions import REGIONS, classify_region, plane_note
+from sector_rotation_dynamics.scene_model import (
     build_scene,
     demo_scene,
     position_score,
@@ -13,7 +13,7 @@ from flight_dynamics.scene_model import (
     symmetric_limits,
     to_world,
 )
-from flight_dynamics.scene_view import scene_html
+from sector_rotation_dynamics.scene_view import scene_html
 
 
 def test_eight_regions_cover_every_sign_combination():
@@ -21,9 +21,9 @@ def test_eight_regions_cover_every_sign_combination():
     assert len(REGIONS) == 8
     assert len(signs) == 8
     for performance in (1, -1):
-        for momentum in (1, -1):
+        for velocity in (1, -1):
             for acceleration in (1, -1):
-                assert (performance, momentum, acceleration) in signs
+                assert (performance, velocity, acceleration) in signs
 
 
 def test_each_octant_has_the_specified_name():
@@ -31,7 +31,7 @@ def test_each_octant_has_the_specified_name():
         (1, 1, 1): "Full Throttle",
         (-1, 1, 1): "Building Strength",
         (-1, -1, 1): "Early Recovery",
-        (1, -1, 1): "Momentum Rebuilding",
+        (1, -1, 1): "Velocity Rebuilding",
         (1, 1, -1): "Losing Steam",
         (-1, -1, -1): "Under Pressure",
         (-1, 1, -1): "Recovery Slowing",
@@ -84,7 +84,7 @@ def test_world_axes_match_the_reference_orientation():
 
 def test_demo_landscape_places_sectors_and_names_the_leader():
     scene = demo_scene()
-    assert scene["title"] == "The Financial Flight Dynamics"
+    assert scene["title"] == ""
     assert len(scene["regions"]) == 8
     assert scene["benchmark_point"] == [0.0, 0.0, 0.0]
     frame = scene["frames"][0]
@@ -101,10 +101,10 @@ def test_demo_landscape_places_sectors_and_names_the_leader():
     assert by_symbol["TECH"]["wz"] < by_symbol["ENERGY"]["wz"]
     assert by_symbol["TECH"]["score"] == max(sector["score"] for sector in frame["sectors"])
     for region in scene["regions"]:
-        performance, momentum, acceleration = region["signs"]
+        performance, velocity, acceleration = region["signs"]
         assert region["wx"] * performance > 0
         assert region["wy"] * acceleration > 0
-        assert region["wz"] * momentum < 0
+        assert region["wz"] * velocity < 0
     for key in ("x", "y", "z"):
         axis = scene["axes"][key]
         assert axis["low"] == pytest.approx(96)
@@ -138,23 +138,19 @@ def test_static_page_carries_the_reference_chrome():
         "Full Throttle",
         "Building Strength",
         "Early Recovery",
-        "Momentum Rebuilding",
+        "Velocity Rebuilding",
         "Losing Steam",
         "Under Pressure",
         "Recovery Slowing",
         "Weakening Trend",
         "Performance Index",
-        "Momentum Index",
+        "Velocity Index",
         "Acceleration Index",
         "Top performers",
         "Emerging",
-        "The Financial Flight Dynamics",
     ):
         assert name in html
+    assert "The Financial Flight Dynamics" not in html
+    assert "Financial Flight Dynamics" not in html
     assert "pointermove" in html
     assert "Reset view" in html
-    assert "Relative Strength" not in html
-    assert "RS-Ratio" not in html
-    assert "RS-Momentum" not in html
-    assert "Leading" not in html
-    assert "Lagging" not in html

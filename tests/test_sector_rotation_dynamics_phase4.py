@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pandas as pd
 
-from flight_dynamics.scene_model import build_flight_scene, build_scene
-from flight_dynamics.scene_view import scene_html
-from market_weather.weather_calculator import WeatherConfig, build_universe
-from rrg_calculator import RRGCalculator
+from sector_rotation_dynamics.scene_model import build_sector_rotation_scene, build_scene
+from sector_rotation_dynamics.scene_view import scene_html
+from index_calculator import IndexCalculator
+from sector_history import HistoryConfig, build_universe
 import numpy as np
 
 
@@ -17,8 +17,8 @@ def _scene():
     bank[0] = 100
     metal = 100 * np.cumprod(np.repeat(0.9992, 180))
     metal[0] = 100
-    config = WeatherConfig.for_timeframe("daily", display_window=8)
-    calculator = RRGCalculator(ema_roc_span=config.ema_roc_span, roc_shift=config.roc_shift, use_standard_jdk=False)
+    config = HistoryConfig.for_timeframe("daily", display_window=8)
+    calculator = IndexCalculator(ema_roc_span=config.ema_roc_span, roc_shift=config.roc_shift)
     universe = build_universe(
         {"Bank": pd.Series(bank, index=idx), "Metal": pd.Series(metal, index=idx)},
         pd.Series(1000.0, index=idx),
@@ -28,7 +28,7 @@ def _scene():
         names={"Bank": "Bank", "Metal": "Metal"},
         as_of=pd.Timestamp("2024-12-31 18:00"),
     )
-    return build_flight_scene(universe), universe
+    return build_sector_rotation_scene(universe), universe
 
 
 def test_timeline_is_only_completed_shared_dates():
@@ -40,9 +40,9 @@ def test_timeline_is_only_completed_shared_dates():
         assert stamp in universe.dates
         for history in universe.sectors.values():
             row = history.frame.loc[stamp]
-            assert pd.notna(row["rs_ratio"])
-            assert pd.notna(row["rs_momentum"])
-            assert pd.notna(row["rs_acceleration"])
+            assert pd.notna(row["performance_index"])
+            assert pd.notna(row["velocity_index"])
+            assert pd.notna(row["acceleration_change"])
     assert scene["frames"][0]["index"] == 0
     assert scene["frames"][-1]["index"] == len(scene["frames"]) - 1
     assert scene["frames"][-1]["top"]["symbols"]
@@ -80,8 +80,6 @@ def test_playback_page_has_the_controls_and_keeps_the_financial_names():
         "Pause",
     ):
         assert token in html
-    assert "Relative Strength" not in html
-    assert "Leading" not in html
-    assert "Lagging" not in html
-    assert "RS-Ratio" not in html
-    assert "RS-Momentum" not in html
+    assert "Performance Index" in html
+    assert "Velocity Index" in html
+    assert "Acceleration Index" in html

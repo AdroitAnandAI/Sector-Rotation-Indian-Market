@@ -1,5 +1,5 @@
 """
-AngelOne SmartAPI Data Loader for RRG Charts
+AngelOne SmartAPI price loader.
 Fetches OHLC data from AngelOne API similar to tradesRSI.py
 """
 import logging
@@ -135,7 +135,7 @@ class AngelOneLoader:
                 # with Swing or SIP calls on the same key.
                 try:
                     from sipmanager.angelone_api_pace import pace_angel_api_call
-                    pace_angel_api_call("rrg.getCandleData")
+                    pace_angel_api_call("candle.getCandleData")
                 except Exception:
                     time.sleep(0.35)
                 return self.smartApi.getCandleData(historicParam)

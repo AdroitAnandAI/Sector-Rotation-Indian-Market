@@ -8,16 +8,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from flight_dynamics.scene_model import (
+from sector_rotation_dynamics.scene_model import (
     CUBE_HALF,
     acceleration_index,
-    build_flight_scene,
+    build_sector_rotation_scene,
     build_scene,
     position_score,
     scene_from_prices,
 )
-from market_weather.weather_calculator import WeatherConfig, build_universe, rs_acceleration
-from rrg_calculator import RRGCalculator
+from index_calculator import IndexCalculator
+from sector_history import HistoryConfig, acceleration_change, build_universe
 
 
 def _prices(steps: dict[str, float], n: int = 180):
@@ -28,11 +28,10 @@ def _prices(steps: dict[str, float], n: int = 180):
         close[0] = level
         return pd.Series(close, index=idx)
 
-    config = WeatherConfig.for_timeframe("daily")
-    calculator = RRGCalculator(
+    config = HistoryConfig.for_timeframe("daily")
+    calculator = IndexCalculator(
         ema_roc_span=config.ema_roc_span,
         roc_shift=config.roc_shift,
-        use_standard_jdk=False,
     )
     prices = {name: series(step) for name, step in steps.items()}
     benchmark = series(0.0004, level=1000.0)
@@ -40,12 +39,12 @@ def _prices(steps: dict[str, float], n: int = 180):
 
 
 def test_existing_formulas_are_still_the_ones_this_view_reads():
-    rs_source = inspect.getsource(RRGCalculator.calculate_rs)
-    momentum_source = inspect.getsource(RRGCalculator.calculate_momentum)
-    assert "100 * ema_rs / ema_rs_mean.replace(0, np.nan)" in rs_source
-    assert "rs_momentum = 100 + 100 * ema_roc" in momentum_source
-    assert inspect.getsource(rs_acceleration).strip().endswith(
-        "return bar_change(momentum, gap_limit_days)"
+    performance_source = inspect.getsource(IndexCalculator.performance_index)
+    velocity_source = inspect.getsource(IndexCalculator.velocity_index)
+    assert "100 * smoothed / baseline.replace(0, np.nan)" in performance_source
+    assert "return 100 + 100 * smoothed" in velocity_source
+    assert inspect.getsource(acceleration_change).strip().endswith(
+        "return bar_change(velocity, gap_limit_days)"
     )
 
 
@@ -66,7 +65,7 @@ def test_coordinates_match_the_calculator_on_every_completed_date():
         names={"Bank": "Bank", "Metal": "Metal"},
         as_of=pd.Timestamp("2024-12-31 18:00"),
     )
-    scene = build_flight_scene(universe)
+    scene = build_sector_rotation_scene(universe)
     assert scene["frames"]
     assert scene["axes"]["x"]["benchmark"] == 100
     assert scene["axes"]["y"]["benchmark"] == 100
@@ -76,10 +75,10 @@ def test_coordinates_match_the_calculator_on_every_completed_date():
         stamp = pd.Timestamp(frame["date"])
         row = bank.loc[stamp]
         sector = next(item for item in frame["sectors"] if item["symbol"] == "Bank")
-        assert sector["x"] == pytest.approx(float(row["rs_ratio"]))
-        assert sector["y"] == pytest.approx(float(row["rs_momentum"]))
-        assert sector["acceleration_change"] == pytest.approx(float(row["rs_acceleration"]))
-        assert sector["z"] == pytest.approx(100 + float(row["rs_acceleration"]))
+        assert sector["x"] == pytest.approx(float(row["performance_index"]))
+        assert sector["y"] == pytest.approx(float(row["velocity_index"]))
+        assert sector["acceleration_change"] == pytest.approx(float(row["acceleration_change"]))
+        assert sector["z"] == pytest.approx(100 + float(row["acceleration_change"]))
         assert sector["score"] == pytest.approx(position_score(sector["x"], sector["y"], sector["z"]))
         assert abs(sector["wx"]) <= CUBE_HALF
         assert abs(sector["wy"]) <= CUBE_HALF
@@ -153,18 +152,14 @@ def test_rank_changes_with_the_date_and_does_not_read_ahead():
     assert len(scene["frames"]) == 2
 
 
-def test_standard_jdk_is_refused_before_any_scene_is_built():
-    config = WeatherConfig.for_timeframe("weekly")
-    calculator = RRGCalculator(
-        ema_roc_span=config.ema_roc_span,
-        roc_shift=config.roc_shift,
-        use_standard_jdk=True,
-    )
-    with pytest.raises(ValueError, match="Enhanced"):
+def test_calculator_spans_must_match_the_history_window():
+    config = HistoryConfig.for_timeframe("weekly")
+    calculator = IndexCalculator(ema_roc_span=config.ema_roc_span + 1, roc_shift=config.roc_shift)
+    with pytest.raises(ValueError, match="spans"):
         scene_from_prices({}, pd.Series(dtype=float), calculator, config, "NIFTY", {})
 
 
-def test_scene_from_prices_matches_build_flight_scene():
+def test_scene_from_prices_matches_build_sector_rotation_scene():
     prices, benchmark, calculator, config = _prices({"Bank": 0.0012, "Pharma": -0.0004})
     direct = scene_from_prices(
         prices,
@@ -184,5 +179,5 @@ def test_scene_from_prices_matches_build_flight_scene():
         names={"Bank": "Bank", "Pharma": "Pharma"},
         as_of=pd.Timestamp("2024-12-31 18:00"),
     )
-    assert direct["frames"][-1]["date"] == build_flight_scene(universe)["frames"][-1]["date"]
-    assert direct["frames"][-1]["top"]["symbols"] == build_flight_scene(universe)["frames"][-1]["top"]["symbols"]
+    assert direct["frames"][-1]["date"] == build_sector_rotation_scene(universe)["frames"][-1]["date"]
+    assert direct["frames"][-1]["top"]["symbols"] == build_sector_rotation_scene(universe)["frames"][-1]["top"]["symbols"]

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pandas as pd
 
-from flight_dynamics.scene_model import build_flight_scene, build_scene
-from flight_dynamics.scene_view import scene_html
-from market_weather.weather_calculator import WeatherConfig, build_universe
-from rrg_calculator import RRGCalculator
+from sector_rotation_dynamics.scene_model import build_sector_rotation_scene, build_scene
+from sector_rotation_dynamics.scene_view import scene_html
+from index_calculator import IndexCalculator
+from sector_history import HistoryConfig, build_universe
 import numpy as np
 
 
@@ -42,8 +42,8 @@ def test_live_trail_is_the_existing_series_in_time_order():
     close[0] = 100
     prices = {"Bank": pd.Series(close, index=idx)}
     benchmark = pd.Series(1000.0, index=idx)
-    config = WeatherConfig.for_timeframe("daily")
-    calculator = RRGCalculator(ema_roc_span=config.ema_roc_span, roc_shift=config.roc_shift, use_standard_jdk=False)
+    config = HistoryConfig.for_timeframe("daily")
+    calculator = IndexCalculator(ema_roc_span=config.ema_roc_span, roc_shift=config.roc_shift)
     universe = build_universe(
         prices,
         benchmark,
@@ -53,7 +53,7 @@ def test_live_trail_is_the_existing_series_in_time_order():
         names={"Bank": "Bank"},
         as_of=pd.Timestamp("2024-12-31 18:00"),
     )
-    scene = build_flight_scene(universe)
+    scene = build_sector_rotation_scene(universe)
     readings = []
     for frame in scene["frames"]:
         sector = frame["sectors"][0]
@@ -64,11 +64,11 @@ def test_live_trail_is_the_existing_series_in_time_order():
             previous = scene["frames"][frame["index"] - 1]["sectors"][0]
             assert sector["heading"]["x"] * (sector["wx"] - previous["wx"]) >= -1e-9
     bank = universe.sectors["Bank"].frame
-    for frame, (performance, momentum, acceleration) in zip(scene["frames"], readings):
+    for frame, (performance, velocity, acceleration) in zip(scene["frames"], readings):
         row = bank.loc[pd.Timestamp(frame["date"])]
-        assert performance == float(row["rs_ratio"])
-        assert momentum == float(row["rs_momentum"])
-        assert acceleration == 100 + float(row["rs_acceleration"])
+        assert performance == float(row["performance_index"])
+        assert velocity == float(row["velocity_index"])
+        assert acceleration == 100 + float(row["acceleration_change"])
     assert len(readings) == len(scene["frames"])
     assert len(readings) >= 2
 
@@ -103,7 +103,7 @@ def test_page_draws_fading_trails_arrows_and_smooth_steps():
     assert "setDrawRange" in html
     assert "smoothstep" in html
     assert "vertexColors" in html
-    assert "Relative Strength" not in html
+    assert "Performance Index" in html
     counted = build_scene(
         [
             {

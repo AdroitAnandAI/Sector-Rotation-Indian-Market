@@ -1,9 +1,9 @@
-"""Scene records for the flight landscape.
+"""Scene records for the sector rotation landscape.
 
 World axes, as viewed from the default camera:
 
 * Performance Index increases to the right.
-* Momentum Index increases into the depth of the cube.
+* Velocity Index increases into the depth of the cube.
 * Acceleration Index increases upward.
 
 The point (100, 100, 100) is the origin. Ranges are symmetric around 100
@@ -18,9 +18,9 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from flight_dynamics.regions import REGIONS, classify_region, plane_note
-from market_weather.weather_calculator import WeatherConfig, WeatherUniverse, build_universe
-from rrg_calculator import RRGCalculator
+from sector_rotation_dynamics.regions import REGIONS, classify_region, plane_note
+from index_calculator import IndexCalculator
+from sector_history import HistoryConfig, SectorBook, build_universe
 
 
 CUBE_HALF = 5.0
@@ -43,19 +43,19 @@ PALETTE = (
 )
 
 
-def acceleration_index(momentum_change: float) -> float:
-    """Place the existing one-bar Momentum change on the benchmark origin.
+def acceleration_index(velocity_change: float) -> float:
+    """Place the existing one-bar Velocity change on the benchmark origin.
 
-    The change is not rescaled. 100 means the Momentum Index was unchanged.
+    The change is not rescaled. 100 means the Velocity Index was unchanged.
     """
-    return BENCHMARK + float(momentum_change)
+    return BENCHMARK + float(velocity_change)
 
 
-def position_score(performance: float, momentum: float, acceleration: float) -> float:
+def position_score(performance: float, velocity: float, acceleration: float) -> float:
     """Equal-weight distance from the benchmark on the three indices."""
     return (
         (float(performance) - BENCHMARK)
-        + (float(momentum) - BENCHMARK)
+        + (float(velocity) - BENCHMARK)
         + (float(acceleration) - BENCHMARK)
     ) / 3.0
 
@@ -126,7 +126,7 @@ def to_world(nx: float, ny: float, nz: float, half: float = CUBE_HALF) -> tuple[
     """Normalized financial coordinates to the scene.
 
     nx: Performance, right positive.
-    ny: Momentum, depth positive (away from the default camera).
+    ny: Velocity, depth positive (away from the default camera).
     nz: Acceleration, up positive.
     """
     return (float(nx) * half, float(nz) * half, -float(ny) * half)
@@ -227,17 +227,17 @@ def _sample_record(
     tied: bool,
 ) -> dict:
     performance = float(raw["x"])
-    momentum = float(raw["y"])
+    velocity = float(raw["y"])
     acceleration = float(raw["z"])
-    region = classify_region(performance, momentum, acceleration)
+    region = classify_region(performance, velocity, acceleration)
     nx = normalize(performance, *x_lim)
-    ny = normalize(momentum, *y_lim)
+    ny = normalize(velocity, *y_lim)
     nz = normalize(acceleration, *z_lim)
     wx, wy, wz = to_world(nx, ny, nz)
     change = raw.get("change")
     return {
         "x": performance,
-        "y": momentum,
+        "y": velocity,
         "z": acceleration,
         "acceleration_change": None
         if raw.get("acceleration_change") is None
@@ -250,10 +250,10 @@ def _sample_record(
         "wz": round(wz, 4),
         "region_id": None if region is None else region.region_id,
         "region_name": "Benchmark plane" if region is None else region.name,
-        "plane_note": plane_note(performance, momentum, acceleration),
+        "plane_note": plane_note(performance, velocity, acceleration),
         "rank": int(rank),
         "tied": bool(tied),
-        "score": position_score(performance, momentum, acceleration),
+        "score": position_score(performance, velocity, acceleration),
         "change": change,
     }
 
@@ -359,7 +359,7 @@ def build_scene(
     y_ticks = _placed_ticks("y", *y_lim)
     z_ticks = _placed_ticks("z", *z_lim)
     return {
-        "title": "The Financial Flight Dynamics",
+        "title": "",
         "benchmark": benchmark,
         "timeframe": timeframe,
         "cube_half": CUBE_HALF,
@@ -367,7 +367,7 @@ def build_scene(
         "regions": _region_records(),
         "axes": {
             "x": {**_axis_block("Performance Index", *x_lim, x_ticks), "title": _axis_title("x", "Performance Index")},
-            "y": {**_axis_block("Momentum Index", *y_lim, y_ticks), "title": _axis_title("y", "Momentum Index")},
+            "y": {**_axis_block("Velocity Index", *y_lim, y_ticks), "title": _axis_title("y", "Velocity Index")},
             "z": {**_axis_block("Acceleration Index", *z_lim, z_ticks), "title": _axis_title("z", "Acceleration Index")},
         },
         "frames": frames,
@@ -384,9 +384,9 @@ def _top_label(names: list[str]) -> str:
     return ", ".join(names)
 
 
-def _complete_dates(universe: WeatherUniverse) -> list[pd.Timestamp]:
+def _complete_dates(universe: SectorBook) -> list[pd.Timestamp]:
     """Dates where every sector already has all three readings. Nothing is filled in."""
-    columns = ("rs_ratio", "rs_momentum", "rs_acceleration")
+    columns = ("performance_index", "velocity_index", "acceleration_change")
     kept = []
     for date in universe.dates:
         ready = True
@@ -403,11 +403,11 @@ def _complete_dates(universe: WeatherUniverse) -> list[pd.Timestamp]:
     return kept
 
 
-def build_flight_scene(universe: WeatherUniverse) -> dict:
+def build_sector_rotation_scene(universe: SectorBook) -> dict:
     """Place an existing universe in the cube.
 
-    Performance and Momentum are the series already stored on the universe.
-    Acceleration is that momentum series' existing one-bar change, placed so
+    Performance and Velocity are the series already stored on the universe.
+    Acceleration is that velocity series' existing one-bar change, placed so
     a zero change sits at 100. None of those calculations are repeated here.
     """
     dates = _complete_dates(universe)
@@ -418,12 +418,12 @@ def build_flight_scene(universe: WeatherUniverse) -> dict:
         samples = []
         for date in dates:
             row = history.frame.loc[date]
-            change = float(row["rs_acceleration"])
+            change = float(row["acceleration_change"])
             samples.append(
                 {
                     "date": pd.Timestamp(date).strftime("%d %b %Y"),
-                    "x": float(row["rs_ratio"]),
-                    "y": float(row["rs_momentum"]),
+                    "x": float(row["performance_index"]),
+                    "y": float(row["velocity_index"]),
                     "z": acceleration_index(change),
                     "acceleration_change": change,
                 }
@@ -449,15 +449,13 @@ def build_flight_scene(universe: WeatherUniverse) -> dict:
 def scene_from_prices(
     prices: dict[str, pd.Series],
     benchmark: pd.Series,
-    calculator: RRGCalculator,
-    config: WeatherConfig,
+    calculator: IndexCalculator,
+    config: HistoryConfig,
     benchmark_name: str = "NIFTY",
     names: dict[str, str] | None = None,
     as_of: pd.Timestamp | None = None,
 ) -> dict:
-    """Run the existing universe builder, then place it. Standard JDK is refused."""
-    if getattr(calculator, "use_standard_jdk", False):
-        raise ValueError("Financial Flight Dynamics uses the Enhanced calculation only")
+    """Run the existing history builder, then place it."""
     universe = build_universe(
         prices,
         benchmark,
@@ -467,7 +465,7 @@ def scene_from_prices(
         names=names,
         as_of=as_of,
     )
-    return build_flight_scene(universe)
+    return build_sector_rotation_scene(universe)
 
 
 def demo_scene() -> dict:
@@ -481,7 +479,7 @@ def demo_scene() -> dict:
     }
     tracks = []
     for symbol, (name, color, coords) in rows.items():
-        performance, momentum, acceleration = coords
+        performance, velocity, acceleration = coords
         tracks.append(
             {
                 "symbol": symbol,
@@ -491,7 +489,7 @@ def demo_scene() -> dict:
                     {
                         "date": "",
                         "x": performance,
-                        "y": momentum,
+                        "y": velocity,
                         "z": acceleration,
                         "acceleration_change": acceleration - BENCHMARK,
                     }

@@ -1,407 +1,173 @@
-# RRG Chart Visualization: Sector Rotation Analysis
+# Sector Rotation Dynamics
 
-This project implements a Relative Rotation Graph (RRG) computation and visualization platform for sector rotation strategies and swing trading in the Indian equity market. **The Julius de Kempenaer (JdK) Relative Rotation Graph methodology, widely used by professional traders in Western markets, is not freely available for the Indian market — this gap serves as the primary motivation behind this project.** The platform implements both the standard JdK RRG methodology and an enhanced EMA-based variant that provides earlier signals and smoother transitions for timely investment and swing-trading decisions.
+**Discover emerging sector leaders. Identify capital rotation. Find your next investment opportunity.**
 
----
+![Sector Rotation Dynamics](imgs/sector_rotation_visualization.gif)
 
-## 🎥 RRG Platform – Video Demonstration
+Sector Rotation Dynamics is an interactive analytics and visualization platform for the Indian stock market (NSE, BSE, NIFTY 50, SENSEX). Built for equity investors and swing traders, it helps identify outperforming sectors, emerging stocks and ETFs, shifting market trends, and potential investment opportunities through dynamic sector analysis.
 
-<p align="center">
-  <img src="imgs/rrg_utility_usage.gif" 
-       alt="RRG Utility Usage Demo" 
-       width="50%">
-</p>
+## See Where the Market Is Heading
 
-## Why RRG Charts Matter
+Unlike conventional price charts, the platform compares sectors, stocks and ETFs against a common benchmark in an interactive 3D landscape. Its eight benchmark-centred regions reveal which areas are gaining ground, building strength, losing momentum or coming under pressure.
 
-**Relative Rotation Graphs identifies which sectors/stocks are rotating into and out of favor** before the crowd recognizes the shift. Traditional analysis shows absolute performance, but RRG reveals **relative strength and momentum** - the two dimensions that drive sector rotation cycles.
+## Turn Market Insights into Investment Decisions
 
-### The Power of Two Dimensions
+Powered by exponential moving averages (EMA), the platform gives greater weight to recent market activity while preserving historical movement. Explore sector transitions, compare investment opportunities and identify potential market leaders for more informed sector allocation, positional trading and swing-trading decisions.
 
-RRG charts plot securities in a 2D space:
-- **X-axis (RS-Ratio)**: How strong is this security relative to the benchmark?
-- **Y-axis (RS-Momentum)**: Is the relative strength accelerating or decelerating?
+**Explore. Compare. Identify. Invest.**
 
-This dual-axis approach captures the **rotational dynamics** that drive market cycles. Sectors don't just move up or down - they **rotate** through predictable phases:**Improving → Leading → Weakening → Lagging → Improving**.
+## Why this matters for swing trading
 
-### Why This Matters for Swing Trading
+- **Early entry.** A sector moving from Early Recovery or Building Strength into Full Throttle is gathering pace before the move looks obvious on a price chart.
+- **Exit timing.** A name leaving Full Throttle for Losing Steam or Weakening Trend is still strong on performance, but the pace is fading.
+- **Risk management.** Under Pressure means performance, velocity, and acceleration are all below the benchmark. Those are the names to stand aside from.
+- **Portfolio rebalancing.** Rotate capital from sectors that are fading toward sectors that are gathering pace, instead of waiting for the price trend to make the shift obvious.
 
-1. **Early Entry Signals**: Identify sectors moving from "Improving" to "Leading" before they become obvious
-2. **Exit Timing**: Recognize when "Leading" sectors transition to "Weakening" 
-3. **Risk Management**: Avoid "Lagging" sectors with negative momentum
-4. **Portfolio Rebalancing**: Systematically rotate capital from weakening to improving sectors
+## Sector Rotation Computation
 
----
+Both the Performance Index and the Velocity Index use an exponential moving average. The span **m** defaults to 14 on every timeframe. The smoothing weight is
 
-## Enhanced Formula Implementation
-
-Our implementation uses **EMA-based ratio normalization**, a significant improvement over the standard JdK z-score methodology. This enhancement provides **2-3 periods faster signal detection** and **direct percentage interpretation** - critical advantages for swing trading.
-
-### RS-Ratio Formula
-
-**Enhanced Implementation:**
-
-<!-- ![RS Ratio](imgs/rs_enhanced.png) -->
-
-<p align="center">
-  <img src="imgs/rs_enhanced.png" width="60%">
-</p>
-
-Formulas in Text:
 ```
-RS = Stock_Close / Benchmark_Close
-
-EMA_RS(t) = α × RS(t) + (1-α) × EMA_RS(t-1)
-           where α = 2/(m+1), m = 14 (default)
-
-RS_Ratio = 100 × (EMA_RS / Rolling_Mean(EMA_RS, m))
+α = 2 / (m + 1)
 ```
 
-**Key Advantages:**
-- **EMA weighting**: Recent data gets exponentially more weight → faster trend detection
-- **Ratio normalization**: Direct interpretation (105 = 5% above recent average)
-- **Reduced lag**: Responds 2-3 periods earlier than SMA-based methods
+The Velocity Index also uses a shift **k**. Changing the timeframe restores k to 20 on daily bars, 10 on weekly bars, and 3 on monthly bars. Both spans can be moved in Data Settings.
 
-**Standard JdK (for comparison):**
+### Performance Index
 
-<!-- ![RS Ratio](imgs/rs_standard.png) -->
+The price ratio is the sector close divided by the benchmark close. That ratio is smoothed, then compared with its own rolling mean over the same span m.
 
-<p align="center">
-  <img src="imgs/rs_standard.png" width="60%">
-</p>
+<img src="imgs/performance_index.png" alt="Performance Index" width="60%">
 
-Formulas in Text:
+Formulas in text:
+
 ```
-RS = Stock_Close / Benchmark_Close
+PriceRatio(t) = Close_sector(t) / Close_benchmark(t)
 
-JdK_RS(t) = α × RS(t) + (1-α) × JdK_RS(t-1)
-           where α = 2/(m+1), m = 14 (default)
+Smoothed(t) = α × PriceRatio(t) + (1 − α) × Smoothed(t − 1)
+              where α = 2 / (m + 1)
 
-RS_Ratio = 100 + 10 × (JdK_RS - Rolling_Mean(JdK_RS, m)) / Rolling_StdDev(JdK_RS, m)
+PerformanceIndex(t) = 100 × Smoothed(t) / RollingMean(Smoothed, m)
 ```
 
-**Note**: Standard JdK uses EMA smoothing of RS followed by z-score normalization, providing a balance between responsiveness and statistical normalization.
+A reading of 100 means the smoothed price ratio is at its own recent average. A reading of 105 means that smoothed ratio is 5% above its rolling mean. It is not a percent price return against the benchmark.
 
-### RS-Momentum Formula
+The exponential average gives more weight to recent closes than an equal-weighted average of the same window, so the index turns when the price ratio leaves its recent baseline.
 
-**Enhanced Implementation:**
+### Velocity Index
 
-<!-- ![RS Momentum](imgs/mom_enhanced.png) -->
+The change compares the Performance Index with its value k bars earlier. That change is smoothed with the same span m, then placed on a scale where 100 means no change.
 
-<p align="center">
-  <img src="imgs/mom_enhanced.png" width="60%">
-</p>
+<img src="imgs/velocity_index.png" alt="Velocity Index" width="60%">
 
-Formulas in Text:
+Formulas in text:
+
 ```
-ROC(t) = (RS_Ratio(t) - RS_Ratio(t-k)) / RS_Ratio(t-k)
-        where k = 10 (default, short-term momentum)
+Change(t) = (PerformanceIndex(t) − PerformanceIndex(t − k)) / PerformanceIndex(t − k)
 
-EMA_ROC(t) = α × ROC(t) + (1-α) × EMA_ROC(t-1)
-            where α = 2/(m+1), m = 14
+SmoothedChange(t) = α × Change(t) + (1 − α) × SmoothedChange(t − 1)
+                    where α = 2 / (m + 1)
 
-RS_Momentum = 100 + 100 × EMA_ROC
+VelocityIndex(t) = 100 + 100 × SmoothedChange(t)
 ```
 
-**Key Advantages:**
-- **Direct percentage**: Momentum of 102 = 2% positive momentum (no conversion needed)
-- **Short lookback (k=10)**: Captures recent momentum relevant for current swing trade
-- **Faster signals**: EMA smoothing detects acceleration/deceleration earlier
+A reading of 100 means the smoothed change was zero. A reading of 102 means that smoothed change was +0.02, which is a 2% rise in the Performance Index over the k-bar shift, after smoothing. It is not a price return.
 
-**Standard JdK (for comparison):**
+k is the ROC Shift Period in Data Settings. The default looks back far enough to see the current swing and not a full year of older bars.
 
-<!-- ![RS Momentum](imgs/mom_standard.png) -->
+### Acceleration Index
 
-<p align="center">
-  <img src="imgs/mom_standard.png" width="70%">
-</p>
+Acceleration is the one-bar change in the Velocity Index, placed on the same 100 origin. It is not smoothed again.
 
-Formulas in Text:
+<img src="imgs/acceleration_index.png" alt="Acceleration Index" width="60%">
+
+Formulas in text:
+
 ```
-ROC(t) = (JdK_RS(t) - JdK_RS(t-k)) / JdK_RS(t-k)
-        where k = 10 (default, ROC lookback period)
-
-JdK_ROC(t) = α × ROC(t) + (1-α) × JdK_ROC(t-1)
-            where α = 2/(m+1), m = 14
-
-RS_Momentum = 100 + 10 × (JdK_ROC - Rolling_Mean(JdK_ROC, m)) / Rolling_StdDev(JdK_ROC, m)
+AccelerationIndex(t) = 100 + (VelocityIndex(t) − VelocityIndex(t − 1))
 ```
 
-**Note**: Standard JdK calculates momentum from the smoothed RS (JdK_RS) rather than RS_Ratio, then applies z-score normalization for statistical bounds.
+A reading of 100 means the Velocity Index was unchanged from the previous completed bar. A calendar gap leaves that change missing, so a hole in the history is not treated as a real step.
 
-### Why These Enhancements Matter
+Above 100, the Velocity Index rose on the latest bar. That rise is what later shows up as a higher Performance Index, so it is the near-term signal on the landscape.
 
-| Feature | Enhanced | Standard JdK | Trading Impact |
-|---------|----------|--------------|----------------|
-| **Signal Speed** | 2-3 periods faster | Delayed | Earlier entry/exit |
-| **Interpretation** | Direct percentage | Statistical units | Faster decisions |
-| **Momentum Period** | 10 periods (relevant) | 52 weeks (outdated) | Current market focus |
-| **Volatility Sensitivity** | Stable ratio-based | Z-score volatility-dependent | Fewer false signals |
+### How a reading sits in the cube
 
----
+| Index | At 100 | Above 100 |
+|---|---|---|
+| Performance Index | The smoothed price ratio is at its rolling mean | The smoothed ratio is above that mean |
+| Velocity Index | The smoothed change in the Performance Index was zero | The Performance Index has been rising |
+| Acceleration Index | The Velocity Index was unchanged on the last bar | The Velocity Index rose on the last bar |
 
-## Installation & Setup
+Position score is the average of the three distances from 100:
 
-### Prerequisites
+```
+PositionScore = ((PerformanceIndex − 100) + (VelocityIndex − 100) + (AccelerationIndex − 100)) / 3
+```
 
-- Python 3.8+
-- AngelOne SmartAPI account with API credentials
-- Internet connection for real-time data
+The five highest scores on the selected date are the top performers. Ties share a rank. Emerging names are the three sectors outside those five with the highest Acceleration Index.
 
-### Step-by-Step Installation
+| Region | Performance | Velocity | Acceleration | Name |
+|---|---|---|---|---|
+| P1 | Above | Above | Above | Full Throttle |
+| P2 | Below | Above | Above | Building Strength |
+| P3 | Below | Below | Above | Early Recovery |
+| P4 | Above | Below | Above | Velocity Rebuilding |
+| P5 | Above | Above | Below | Losing Steam |
+| P6 | Below | Below | Below | Under Pressure |
+| P7 | Below | Above | Below | Recovery Slowing |
+| P8 | Above | Below | Below | Weakening Trend |
+
+A sector sitting exactly on 100 along any axis is on a benchmark plane, not inside a region. `docs/SECTOR_ROTATION_DYNAMICS.md` describes the same landscape, including playback and the arrow.
+
+## Setup
+
+Python 3.10 or newer, and an Angel One SmartAPI account or a Kite Connect app with the historical-data add-on.
 
 ```bash
-# 1. Clone or navigate to project directory
-cd RRG-Chart-Visualization
-
-# 2. Create virtual environment (recommended)
-python -m venv venv
-
-# 3. Activate virtual environment
-# Windows:
-venv\Scripts\activate
-# Linux/Mac:
-source venv/bin/activate
-
-# 4. Install dependencies
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-
-# 5. Create .env file for API credentials (optional, for security)
-# Copy .env.example to .env and add your credentials
+cp .env.example .env
 ```
 
-### Configuration
-
-**Option 1: Environment Variables (Recommended)**
-Create a `.env` file in the project root:
-```env
-ANGELONE_API_KEY=your_api_key
-ANGELONE_CLIENT_ID=your_client_id
-ANGELONE_PASSWORD=your_password
-ANGELONE_TOTP_SECRET=your_totp_secret
-```
-
-**Option 2: Streamlit UI**
-Enter credentials directly in the application sidebar (credentials are stored in session state only).
-
----
-
-## Usage Guide
-
-### Starting the Application
+`.env.example` lists the variable names. For Angel One, set `DATA_PROVIDER=angel` and fill in `API_KEY`, `CLIENT_ID`, `PASSWORD`, and `TOTP_TOKEN`. For Kite, set `DATA_PROVIDER=kite` and fill in `KITE_API_KEY` and `KITE_ACCESS_TOKEN`. The access token expires each day. Regenerate it with:
 
 ```bash
-streamlit run app.py
+python kite_login.py
 ```
 
-The application opens at `http://localhost:8501`
+Do not commit `.env`.
 
-### Step-by-Step Workflow
-
-#### 1. **Initial Setup**
-   - Enter AngelOne API credentials (if not using .env)
-   - Select **Benchmark**: NIFTY 500 (default), NIFTY 50, or NIFTY Bank
-   - Choose **Timeframe**: Weekly (recommended) or Daily
-
-#### 2. **Select Securities**
-   - **Index Tab**: Analyze sectoral indices (NIFTY IT, NIFTY Bank, etc.)
-   - **Stock Tab**: Analyze individual stocks or entire sectors
-     - **Individual Selection**: Search and select specific stocks
-     - **Sector Selection**: Use "Select Sector" dropdown to add all major stocks from a sector (e.g., IT, Banking, Finance)
-     - **Sub-Sector Selection**: Select sub-sectors like "Private Banks" or "PSU Banks" to analyze specific segments
-   - **ETF Tab**: Analyze ETFs (NIFTYBEES, BANKBEES, etc.)
-   - Use search to find securities or select from dropdown
-
-#### 3. **Configure Parameters**
-   - **Computation Method**: Choose between "Enhanced" (default) or "Standard JDK"
-     - **Enhanced**: EMA-based ratio normalization (faster signals, intuitive interpretation)
-     - **Standard JDK**: JdK methodology with EMA smoothing and z-score normalization
-   - **EMA Window Period (m)**: 
-     - Enhanced: Default 14 (fixed for all timeframes)
-     - Standard JDK: Default 14 (Weekly), 20 (Daily), 6 (Monthly)
-   - **ROC Shift Period (k)**: 
-     - Enhanced: Default 10 (Weekly), 20 (Daily), 3 (Monthly)
-     - Standard JDK: Default 10 (Weekly), 20 (Daily), 3 (Monthly)
-   - **Tail Count**: Default 8 (Enhanced) or 4 (Standard JDK) - historical trail length
-
-#### 4. **Generate Chart**
-   - Chart auto-generates when securities are selected
-   - Use **Time Period Slider** to view historical rotations
-   - Enable **Animation** to see rotational movement over time
-
-#### 5. **Interpret Results**
-   - Identify quadrant positions (see interpretation guide below)
-   - Analyze tail trajectories (direction indicates trend)
-   - Use animation to observe rotation cycles
-
----
-
-## Interpreting RRG Charts
-
-### Quadrant Analysis
-
-| Quadrant | Condition | Action | Interpretation |
-|----------|-----------|--------|----------------|
-| 🟢 **Leading** (Top-Right) | RS > 100, Momentum > 100 | Hold/Add | Strong outperformance with accelerating momentum |
-| 🟡 **Weakening** (Bottom-Right) | RS > 100, Momentum ≤ 100 | Take Profits | Outperforming but momentum fading - early exit signal |
-| 🔴 **Lagging** (Bottom-Left) | RS ≤ 100, Momentum ≤ 100 | Avoid/Exit | Weak performance with negative momentum |
-| 🔵 **Improving** (Top-Left) | RS ≤ 100, Momentum > 100 | Early Entry | Weak but recovering - best risk/reward opportunity |
-
-**Rotation Cycle**: Improving → Leading → Weakening → Lagging → Improving
-
-### Key Visual Elements
-
-- **Tail Direction**: Clockwise = normal rotation; Counter-clockwise = reversal; Straight = persistent trend
-- **Animation**: Observe rotation speed, quadrant duration, and cyclical patterns
-- **Position**: Distance from center (100, 100) indicates strength of relative performance
-
----
-
-## Advanced Swing Trading Strategies
-
-### Strategy 1: Momentum Rotation Play
-**Entry**: Improving quadrant (RS: 95-100, Momentum: 101-105, upward tail)  
-**Exit**: Weakening signal (Momentum < 100)  
-**Hold**: 6-12 weeks | **R:R**: 1:2 to 1:3
-
-### Strategy 2: Defensive Exit
-**Signal**: Leading → Weakening transition (Momentum drops below 101)  
-**Action**: Exit 30% on first signal, 40% more if Momentum < 99, full exit on Lagging  
-**Benefit**: Protects gains, frees capital for new opportunities
-
-### Strategy 3: Contrarian Entry
-**Entry**: Lagging → Improving transition (Momentum crosses 100, RS: 95-100)  
-**Scaling**: 25% initial, 50% when RS crosses 100, 25% on Leading entry  
-**Stop**: Momentum drops below 100 | **Target**: 15-25% return
-
-### Strategy 4: Multi-Sector Portfolio
-**Allocation**: 40% Leading, 30% Improving, 20% Weakening (reducing), 10% Cash  
-**Rebalance**: Weekly rotation from Weakening → Improving, maintain 2-3 Leading sectors  
-**Target**: 12-18% annual returns with lower drawdowns
-
-### Strategy 5: Cyclical Timing
-**Cycle**: Improving (M1-2) → Leading (M3-6) → Weakening (M7-9) → Lagging (M10-12)  
-**Execution**: Pre-position before Improving phase, scale in/out with rotation  
-**Requirement**: 2+ years historical data to identify sector-specific cycles
-
----
-
-## Technical Specifications
-
-### Data Requirements
-- **Minimum**: 200+ periods for reliable calculations
-- **Recommended**: 300+ periods for weekly charts
-- **Real-time**: Fetches live data from AngelOne SmartAPI
-
-### Performance Characteristics
-- **Signal Latency**: 2-3 periods faster than standard JdK
-- **Calculation Speed**: < 2 seconds for 20 securities
-- **Update Frequency**: Real-time on data refresh
-
-### Supported Markets
-- **Primary**: NSE (National Stock Exchange, India)
-- **Indices**: NIFTY 50, NIFTY 500, NIFTY Bank, Sectoral Indices
-- **Stocks**: All NSE-listed equities
-- **ETFs**: NIFTYBEES, BANKBEES, GOLDBEES, etc.
-
----
-
-## Project Structure
-
-```
-RRG-Chart-Visualization/
-├── app.py                          # Main Streamlit application
-├── requirements.txt                # Python dependencies
-├── .env                           # API credentials (create from .env.example)
-├── README.md                      # This file
-├── RRG_IMPLEMENTATION_COMPARISON.md  # Detailed formula comparison
-│
-└── src/
-    ├── rrg_calculator.py          # Enhanced RRG calculation engine
-    ├── sectors.py                 # Sector and stock definitions
-    ├── token_fetcher.py           # Symbol-to-token mapping
-    ├── scrip_master_search.py     # Security search functionality
-    │
-    └── loaders/
-        └── AngelOneLoader.py      # Real-time data fetcher
+```bash
+python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8501
 ```
 
----
+The app opens at `http://localhost:8501`.
 
-## Key Features
+## Using it
 
-- ✅ **Dual Computation Methods**: Enhanced (EMA-based) and Standard JDK (JdK methodology)
-- ✅ **Enhanced EMA-based formulas** for faster signal detection
-- ✅ **Real-time data** from AngelOne SmartAPI
-- ✅ **Interactive charts** with Plotly (zoom, pan, hover)
-- ✅ **Animation mode** to visualize rotation cycles
-- ✅ **Multi-timeframe** analysis (daily, weekly, monthly)
-- ✅ **Customizable parameters** (EMA span, ROC period, tail count)
-- ✅ **Index, Stock, and ETF** analysis
-- ✅ **Sector-based selection**: Quickly add all major stocks from a sector or sub-sector
-- ✅ **Time period slider** for historical analysis
+1. Choose the price provider, the benchmark, and the timeframe. The default benchmark is NIFTY 500. Weekly bars are the usual starting point. Daily and monthly are available.
+2. Select indices, stocks, or ETFs in the right pane. Removing a name removes it from the landscape. The view draws up to 20 names.
+3. EMA Window Period (m) smooths the price ratio and the change in the Performance Index. ROC Shift Period (k) is how far back that change looks. Changing the timeframe restores m = 14 and the matching k.
+4. Tail Count, from 2 to 10, sets how many completed readings the trail draws. The default is 8.
+5. Read the current date under Current Readings. Performance Index, Velocity Index, Acceleration Index, and Region are the same numbers drawn in the cube.
+6. Press Refresh after a credential or selection change if the landscape should be built again from the broker.
 
----
+## Tests
 
-## Limitations & Considerations
-
-1. **API Dependency**: Requires active AngelOne SmartAPI connection
-2. **Data Quality**: Calculations depend on clean, complete historical data
-3. **Market Hours**: Real-time data available only during market hours
-4. **Lookback Period**: Short-term momentum (k=10) may miss longer cycles
-5. **Volatility**: Extreme market conditions may produce temporary anomalies
-
----
-
-## Contributing & Extending
-
-### Adding Custom Strategies
-
-The modular architecture allows easy extension:
-
-```python
-# Example: Custom strategy function
-def momentum_crossover_strategy(rrg_data):
-    leading_sectors = [s for s in rrg_data 
-                      if s.rs_ratio > 100 and s.momentum > 102]
-    improving_sectors = [s for s in rrg_data 
-                        if s.rs_ratio < 100 and s.momentum > 101]
-    return {
-        'buy': improving_sectors,
-        'hold': leading_sectors,
-        'sell': [s for s in rrg_data if s.momentum < 99]
-    }
+```bash
+PYTHONPATH=src .venv/bin/python -m pytest tests -q
 ```
 
-### Integrating with Trading Systems
+## Layout
 
-- **API Integration**: Export RRG signals to trading platforms
-- **Alert System**: Set up notifications for quadrant transitions
-- **Backtesting**: Use historical RRG data to test strategies
-- **Portfolio Optimization**: Combine RRG signals with risk models
-
----
-
-## References & Further Reading
-
-- **RRG Methodology**: Julius de Kempenaer's Relative Rotation Graphs
-- **Sector Rotation Theory**: Market cycle analysis and sector rotation patterns
-- **EMA vs SMA**: Exponential vs Simple Moving Averages in technical analysis
-- **Momentum Investing**: Using relative strength for portfolio construction
-
----
-
-## License
-
-This project is for educational and personal use. Ensure compliance with AngelOne API terms of service.
-
----
-
-## Acknowledgments
-
-- Data integration with AngelOne SmartAPI
-- Visualization framework inspired by https://github.com/An0n1mity/RRGPy
-
----
-
-**Built for investors and swing traders who understand that markets rotate, not just move. Identify the rotation before it becomes obvious.**
+```
+app.py                            Streamlit page
+src/index_calculator.py           Performance Index and Velocity Index
+src/sector_history.py             Shared dates and the one-bar acceleration change
+src/sector_rotation_dynamics/     Landscape, regions, and playback
+src/loaders/                      Angel One and Kite Connect price history
+docs/SECTOR_ROTATION_DYNAMICS.md  How to read the cube
+imgs/                             Formula figures
+```

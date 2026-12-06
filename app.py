@@ -1,17 +1,14 @@
 """
-Streamlit Application for RRG Chart Visualization
-Visualizes Relative Rotation Graphs for different sectors on daily and weekly basis
-Redesigned UI with three-pane layout: Left (Settings), Middle (Chart), Right (Selection)
+Sector Rotation Dynamics.
+
+A benchmark-centred view of sector Performance, Velocity, and Acceleration.
+Left pane: settings. Middle pane: the landscape. Right pane: the selection.
 """
 import streamlit as st
 import pandas as pd
-import plotly.graph_objects as go
-from datetime import datetime, timedelta
 import sys
 import os
 from pathlib import Path
-import colorsys
-import time
 from dotenv import load_dotenv
 import warnings
 import logging
@@ -37,7 +34,6 @@ load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
 from loaders.AngelOneLoader import AngelOneLoader
-from rrg_calculator import RRGCalculator, finite_tail
 from sectors import BENCHMARKS, DEFAULT_BENCHMARK, SECTORS, SUB_SECTORS
 from token_fetcher import get_token_from_symbol
 from scrip_master_search import search_indices, search_stocks, search_etfs, get_item_by_symbol, get_stocks, get_etfs, get_indices
@@ -57,7 +53,7 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
-# Default RRG data provider ("angel" or "kite"). The RRG tab selector can override
+# Default price provider ("angel" or "kite"). The selector can override
 # this at runtime; the chosen value is kept in st.session_state["data_provider"].
 DATA_PROVIDER_DEFAULT = os.getenv("DATA_PROVIDER", "angel").strip().lower()
 if DATA_PROVIDER_DEFAULT not in ("angel", "kite"):
@@ -79,7 +75,7 @@ KITE_CONFIG = {
     "EXCHANGE": os.getenv("EXCHANGE", "NSE")
 }
 
-# This app is the RRG chart only. Require credentials for the selected provider.
+# Require credentials for the selected price provider.
 DATA_PROVIDER = st.session_state.get("data_provider", DATA_PROVIDER_DEFAULT)
 if DATA_PROVIDER == "kite":
     if not all([KITE_CONFIG["KITE_API_KEY"], KITE_CONFIG["KITE_ACCESS_TOKEN"]]):
@@ -92,7 +88,7 @@ elif not all([API_CONFIG["API_KEY"], API_CONFIG["CLIENT_ID"], API_CONFIG["PASSWO
 
 # Page configuration
 st.set_page_config(
-    page_title="RRG Chart Visualization",
+    page_title="Sector Rotation Dynamics",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed"
@@ -207,9 +203,8 @@ def _forget_selected(collection_key: str, symbol: str, *widget_keys: str) -> Non
     st.session_state[f"{collection_key}_customized"] = True
     for widget_key in widget_keys:
         _drop_widget_entry(widget_key, symbol)
-    st.session_state.pop("flight_scene_cache", None)
+    st.session_state.pop("sector_rotation_scene_cache", None)
     st.session_state.chart_cache_key = None
-    st.session_state.pop("weather_cache", None)
 
 
 def initialize_default_items():
@@ -305,38 +300,18 @@ def initialize_default_items():
             pass
 
 
-def generate_unique_colors(count: int) -> list:
-    """Generate unique colors for chart tails"""
-    colors = []
-    for i in range(count):
-        hue = i / count
-        saturation = 0.7 + (i % 3) * 0.1
-        lightness = 0.5 + (i % 2) * 0.1
-        rgb = colorsys.hls_to_rgb(hue, lightness, saturation)
-        hex_color = '#{:02x}{:02x}{:02x}'.format(
-            int(rgb[0] * 255),
-            int(rgb[1] * 255),
-            int(rgb[2] * 255)
-        )
-        colors.append(hex_color)
-    return colors
-
-
 def initialize_api_loader():
-    """Initialize the RRG data loader for the selected provider, with retry on timeouts."""
-    # Close existing loader if timeframe/provider changed
+    """Open the price loader for the selected provider, and retry a timeout."""
     if st.session_state.loader is not None:
         try:
             st.session_state.loader.close()
-        except:
+        except Exception:
             pass
 
     provider = st.session_state.get("data_provider", DATA_PROVIDER_DEFAULT)
-
-    # Retry logic for connection timeouts
     max_retries = 3
-    retry_delay = 2  # seconds
-    
+    retry_delay = 2
+
     for attempt in range(max_retries):
         try:
             if provider == "kite":
@@ -344,53 +319,41 @@ def initialize_api_loader():
 
                 loader = KiteLoader(
                     config=KITE_CONFIG,
-                    tf=st.session_state.get('timeframe', 'daily'),
-                    period=st.session_state.get('period', 200)
+                    tf=st.session_state.get("timeframe", "daily"),
+                    period=st.session_state.get("period", 200),
                 )
             else:
                 loader = AngelOneLoader(
                     config=API_CONFIG,
-                    tf=st.session_state.get('timeframe', 'daily'),
-                    period=st.session_state.get('period', 200)
+                    tf=st.session_state.get("timeframe", "daily"),
+                    period=st.session_state.get("period", 200),
                 )
             return loader
-        except Exception as e:
-            error_str = str(e).lower()
-            # Check if it's a connection timeout error
-            is_timeout = ('timeout' in error_str or 
-                         'connection' in error_str or 
-                         'max retries' in error_str or
-                         'connecttimeouterror' in error_str)
-            
+        except Exception as exc:
+            error_str = str(exc).lower()
+            is_timeout = (
+                "timeout" in error_str
+                or "connection" in error_str
+                or "max retries" in error_str
+                or "connecttimeouterror" in error_str
+            )
             if is_timeout and attempt < max_retries - 1:
-                # Retry with exponential backoff
                 import time
                 time.sleep(retry_delay * (attempt + 1))
                 continue
-            else:
-                # Only show error on final attempt or for non-timeout errors
-                if attempt == max_retries - 1:
-                    # Log error silently - don't show error message to user
-                    import logging
-                    logger = logging.getLogger(__name__)
-                    logger.warning(f"Failed to initialize API loader after {max_retries} attempts: {e}")
-                    # Don't show st.error - let the app continue without loader
-                    # The generate_chart function will handle None loader gracefully
-                elif not is_timeout:
-                    # Non-timeout errors - log but don't retry
-                    import logging
-                    logger = logging.getLogger(__name__)
-                    logger.error(f"Failed to initialize API loader: {e}")
-                return None
-    
+            logger = logging.getLogger(__name__)
+            if attempt == max_retries - 1:
+                logger.warning(f"Failed to initialize the price loader after {max_retries} attempts: {exc}")
+            elif not is_timeout:
+                logger.error(f"Failed to initialize the price loader: {exc}")
+            return None
     return None
 
 
 def get_token(symbol):
-    """Get token for symbol, using cache if available"""
+    """Get the broker token for a symbol, using the cache when it is already known."""
     if symbol in st.session_state.token_cache:
         return st.session_state.token_cache[symbol]
-    
     token = get_token_from_symbol(symbol)
     if token:
         st.session_state.token_cache[symbol] = token
@@ -398,7 +361,7 @@ def get_token(symbol):
 
 
 def _naive_daily_index(series: pd.Series) -> pd.Series:
-    """Align closes on calendar dates so timezone differences cannot drop a selected item."""
+    """Align closes on calendar dates so a timezone cannot drop a selected name."""
     out = series.copy()
     idx = pd.to_datetime(out.index)
     tz = getattr(idx, "tz", None)
@@ -410,899 +373,19 @@ def _naive_daily_index(series: pd.Series) -> pd.Series:
 
 
 def get_stock_data(loader, symbol, token):
-    """Get stock data from loader"""
+    """Fetch one close history. A missing history stays missing."""
     try:
-        df = loader.get(symbol, token)
-        if df is None or df.empty:
+        frame = loader.get(symbol, token)
+        if frame is None or frame.empty:
             return None
-        return df
-    except Exception as e:
-        # Log the error for debugging
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.error(f"Error fetching data for {symbol} (token: {token}): {e}")
+        return frame
+    except Exception as exc:
+        logging.getLogger(__name__).error(f"Error fetching data for {symbol} (token: {token}): {exc}")
         return None
 
 
-def _rrg_chart_bottom_room(n_series: int, *, animated: bool) -> tuple[int, int]:
-    """Figure height and bottom margin so the legend and Play control stay inside the chart.
-
-    The legend and Play button use paper coordinates below the axes. Those coordinates
-    are a fraction of the axes height, so a short bottom margin lets them paint over
-    the controls under the chart.
-    """
-    rows = max(1, (max(int(n_series), 1) + 3) // 4)
-    bottom = 48 + rows * 22
-    if animated:
-        # Play / Pause and the date slider sit just below the legend.
-        bottom = max(bottom + 140, 280)
-    else:
-        bottom = max(bottom, 140)
-    return 520 + bottom, bottom
-
-
-def create_rrg_chart_with_animation(items_data, calculator, tail_count=8, colors_map=None, filtered_dates=None):
-    """
-    Create RRG chart with Plotly animation frames for smooth transitions
-    
-    :param items_data: Dict of {symbol: (rs_series, momentum_series, df)}
-    :param calculator: RRGCalculator instance
-    :param tail_count: Number of tail points to show
-    :param colors_map: Dict mapping symbol to color
-    :param filtered_dates: List of dates to create frames for
-    """
-    fig = go.Figure()
-    
-    if not filtered_dates or not items_data:
-        # Return empty chart if no dates or data
-        fig.update_xaxes(title_text="RS Ratio", range=[93, 107], showgrid=True, gridwidth=1, gridcolor='lightgray')
-        fig.update_yaxes(title_text="RS Momentum", range=[93, 107], showgrid=True, gridwidth=1, gridcolor='lightgray')
-        # Add quadrant backgrounds for empty chart
-        fig.add_shape(type="rect", x0=93, y0=100, x1=100, y1=107, fillcolor="#b1ebff", layer="below", line_width=0)
-        fig.add_shape(type="rect", x0=100, y0=100, x1=107, y1=107, fillcolor="#bdffc9", layer="below", line_width=0)
-        fig.add_shape(type="rect", x0=100, y0=93, x1=107, y1=100, fillcolor="#fff7b8", layer="below", line_width=0)
-        fig.add_shape(type="rect", x0=93, y0=93, x1=100, y1=100, fillcolor="#ffb9c6", layer="below", line_width=0)
-        fig.add_hline(y=100, line_dash="dash", line_color="black", line_width=0.5)
-        fig.add_vline(x=100, line_dash="dash", line_color="black", line_width=0.5)
-        fig.update_layout(
-            title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()})",
-            height=600,
-            hovermode='closest',
-            template='plotly_white',
-            legend=dict(orientation="h", yanchor="bottom", y=-0.35, xanchor="center", x=0.5)
-        )
-        return fig
-    
-    # Calculate step for frames (fewer frames for performance)
-    step = max(1, len(filtered_dates) // (50 * tail_count))
-    frame_dates = filtered_dates[::step]
-    if frame_dates[-1] != filtered_dates[-1]:
-        frame_dates.append(filtered_dates[-1])
-    
-    # Calculate global axis range from all data
-    x_min, x_max = 200, 0
-    y_min, y_max = 200, 0
-    
-    for symbol, (rs_series, momentum_series, df) in items_data.items():
-        if len(rs_series) > 0 and len(momentum_series) > 0:
-            x_min = min(x_min, rs_series.min())
-            x_max = max(x_max, rs_series.max())
-            y_min = min(y_min, momentum_series.min())
-            y_max = max(y_max, momentum_series.max())
-    
-    # Calculate symmetric range around center (100, 100)
-    center_x, center_y = 100, 100
-    if x_min >= 200 or x_max <= 0:
-        x_range = y_range = 7
-    else:
-        # Calculate maximum distance from center on each axis
-        # Add reasonable padding (5% of data range, minimum 1.5 units)
-        x_data_range = x_max - x_min
-        y_data_range = y_max - y_min
-        x_padding = max(x_data_range * 0.05, 1.5)
-        y_padding = max(y_data_range * 0.05, 1.5)
-        
-        x_dist_from_center = max(abs(x_min - center_x), abs(x_max - center_x)) + x_padding
-        y_dist_from_center = max(abs(y_min - center_y), abs(y_max - center_y)) + y_padding
-        x_range = max(x_dist_from_center, 7)
-        y_range = max(y_dist_from_center, 7)
-    
-    # Calculate axis limits
-    x_axis_min = center_x - x_range
-    x_axis_max = center_x + x_range
-    y_axis_min = center_y - y_range
-    y_axis_max = center_y + y_range
-    
-    # Add quadrant backgrounds (stretched to corners based on calculated ranges)
-    fig.add_shape(
-        type="rect",
-        x0=x_axis_min, y0=100, x1=center_x, y1=y_axis_max,
-        fillcolor="#b1ebff",  # Light blue - Improving
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=center_x, y0=100, x1=x_axis_max, y1=y_axis_max,
-        fillcolor="#bdffc9",  # Light green - Leading
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=center_x, y0=y_axis_min, x1=x_axis_max, y1=100,
-        fillcolor="#fff7b8",  # Light yellow - Weakening
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=x_axis_min, y0=y_axis_min, x1=center_x, y1=100,
-        fillcolor="#ffb9c6",  # Light pink - Lagging
-        layer="below",
-        line_width=0,
-    )
-    
-    # Add quadrant lines (static)
-    fig.add_hline(y=100, line_dash="dash", line_color="black", line_width=0.5)
-    fig.add_vline(x=100, line_dash="dash", line_color="black", line_width=0.5)
-    
-    # Create frames for each date
-    frames = []
-    for frame_date in frame_dates:
-        cutoff_ts = pd.Timestamp(frame_date) if not isinstance(frame_date, pd.Timestamp) else frame_date
-        
-        frame_data = []
-        for symbol, (rs_series, momentum_series, df) in items_data.items():
-            # Filter data up to cutoff_date
-            rs_filtered = rs_series[rs_series.index <= cutoff_ts]
-            momentum_filtered = momentum_series[momentum_series.index <= cutoff_ts]
-            tail = finite_tail(rs_filtered, momentum_filtered, tail_count)
-            if tail is None:
-                continue
-            rs_tail = tail["rs"]
-            momentum_tail = tail["mo"]
-            current_rs = float(rs_tail.iloc[-1])
-            current_momentum = float(momentum_tail.iloc[-1])
-            
-            color = colors_map.get(symbol, "#000000") if colors_map else "#000000"
-            
-            # Tail line trace
-            frame_data.append(go.Scatter(
-                x=rs_tail.values,
-                y=momentum_tail.values,
-                mode='lines+markers',
-                name=symbol,
-                line=dict(color=color, width=2),
-                marker=dict(size=8, color=color),
-                hovertemplate=f'<b>{symbol}</b><br>' +
-                             'RS: %{x:.2f}<br>' +
-                             'Momentum: %{y:.2f}<br>' +
-                             '<extra></extra>',
-                showlegend=True
-            ))
-            
-            # Current point trace
-            frame_data.append(go.Scatter(
-                x=[current_rs],
-                y=[current_momentum],
-                mode='markers+text',
-                name=f'{symbol} (Current)',
-                marker=dict(size=15, color=color, symbol='circle'),
-                text=[symbol],
-                textposition="top center",
-                textfont=dict(size=10, color=color),
-                hovertemplate=f'<b>{symbol}</b><br>RS: {current_rs:.2f}<br>Momentum: {current_momentum:.2f}<br>Quadrant: {calculator.get_quadrant(current_rs, current_momentum)}<br><extra></extra>',
-                showlegend=False
-            ))
-        
-        # Create frame
-        frames.append(go.Frame(
-            data=frame_data,
-            name=str(frame_date)
-        ))
-    
-    # Add initial traces (empty, will be populated by first frame)
-    for symbol in items_data.keys():
-        color = colors_map.get(symbol, "#000000") if colors_map else "#000000"
-        fig.add_trace(go.Scatter(
-            x=[],
-            y=[],
-            mode='lines+markers',
-            name=symbol,
-            line=dict(color=color, width=2),
-            marker=dict(size=8, color=color),
-            showlegend=True
-        ))
-        fig.add_trace(go.Scatter(
-            x=[],
-            y=[],
-            mode='markers+text',
-            name=f'{symbol} (Current)',
-            marker=dict(size=15, color=color, symbol='circle'),
-            showlegend=False
-        ))
-    
-    # Set axis ranges (using calculated ranges)
-    fig.update_xaxes(
-        title_text="RS Ratio",
-        range=[x_axis_min, x_axis_max],
-        showgrid=True,
-        gridwidth=1,
-        gridcolor='lightgray'
-    )
-    fig.update_yaxes(
-        title_text="RS Momentum",
-        range=[y_axis_min, y_axis_max],
-        showgrid=True,
-        gridwidth=1,
-        gridcolor='lightgray'
-    )
-    
-    # Add quadrant labels positioned within chart bounds (after axis ranges are set)
-    # Position labels at 15% from edges, ensuring they're visible and bold
-    label_x_offset = x_range * 0.15
-    label_y_offset = y_range * 0.15
-    min_offset = 1.0  # Minimum offset to ensure visibility
-    
-    label_x_left = max(center_x - x_range + max(label_x_offset, min_offset), center_x - x_range + 1.0)
-    label_x_right = min(center_x + x_range - max(label_x_offset, min_offset), center_x + x_range - 1.0)
-    label_y_bottom = max(center_y - y_range + max(label_y_offset, min_offset), center_y - y_range + 1.0)
-    label_y_top = min(center_y + y_range - max(label_y_offset, min_offset), center_y + y_range - 1.0)
-    
-    fig.add_annotation(
-        x=label_x_left, 
-        y=label_y_top, 
-        text="<b>Improving</b>", 
-        showarrow=False, 
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_right, 
-        y=label_y_top, 
-        text="<b>Leading</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_right, 
-        y=label_y_bottom, 
-        text="<b>Weakening</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_left, 
-        y=label_y_bottom, 
-        text="<b>Lagging</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    
-    # Add frames
-    fig.frames = frames
-    
-    # Animation controls. Bottom margin keeps Play and the legend inside the figure.
-    chart_height, bottom_margin = _rrg_chart_bottom_room(len(items_data), animated=True)
-    fig.update_layout(
-        title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()})",
-        height=chart_height,
-        hovermode='closest',
-        template='plotly_white',
-        margin=dict(b=bottom_margin, l=50, r=50, t=50),
-        legend=dict(orientation="h", yanchor="bottom", y=-0.35, xanchor="center", x=0.5),
-        updatemenus=[{
-            "buttons": [
-                {
-                    "args": [None, {
-                        "frame": {"duration": 300, "redraw": True},
-                        "fromcurrent": True,
-                        "transition": {"duration": 200, "easing": "linear"}
-                    }],
-                    "label": "▶️ Play",
-                    "method": "animate"
-                },
-                {
-                    "args": [[None], {
-                        "frame": {"duration": 0, "redraw": True},
-                        "mode": "immediate",
-                        "transition": {"duration": 0}
-                    }],
-                    "label": "⏸️ Pause",
-                    "method": "animate"
-                }
-            ],
-            "direction": "left",
-            "pad": {"r": 10, "t": 1},
-            "showactive": True,
-            "type": "buttons",
-            "x": 0.1,
-            "xanchor": "right",
-            "y": -0.355,
-            "yanchor": "top"
-        }],
-        sliders=[{
-            "active": len(frames) - 1,
-            "yanchor": "top",
-            "xanchor": "left",
-            "currentvalue": {
-                "prefix": "Date: ",
-                "visible": True,
-                "xanchor": "right"
-            },
-            "transition": {"duration": 200, "easing": "linear"},
-            "pad": {"b": 10, "t": 1},
-            "len": 0.9,
-            "x": 0.1,
-            "y": -0.36,
-            "steps": [
-                {
-                    "args": [[frame.name], {
-                        "frame": {"duration": 0, "redraw": True},
-                        "mode": "immediate",
-                        "transition": {"duration": 0}
-                    }],
-                    "label": pd.Timestamp(frame.name).strftime('%d %b %Y') if isinstance(frame.name, str) else str(frame.name),
-                    "method": "animate"
-                }
-                for frame in frames
-            ]
-        }]
-    )
-    
-    return fig
-
-
-def precompute_charts_for_dates(items_data, calculator, tail_count, colors_map, dates):
-    """
-    Precompute RRG charts for all dates in the given list.
-    Returns a dictionary mapping date (as normalized timestamp) to chart figure.
-    """
-    precomputed = {}
-    for date in dates:
-        # Normalize date for consistent key
-        if isinstance(date, pd.Timestamp):
-            date_key = date.normalize()
-        else:
-            date_key = pd.Timestamp(date).normalize()
-        
-        # Create chart for this date
-        fig = create_rrg_chart(
-            items_data,
-            None,
-            calculator,
-            tail_count=tail_count,
-            colors_map=colors_map,
-            cutoff_date=date_key
-        )
-        precomputed[date_key] = fig
-    
-    return precomputed
-
-
-def _clip_to_cutoff(series, cutoff_ts):
-    """Keep points on or before cutoff_ts. Same dates as a per-timestamp compare."""
-    if series is None or len(series) == 0:
-        return series
-    idx = pd.DatetimeIndex(pd.to_datetime(series.index))
-    if idx.tz is not None:
-        idx = idx.tz_convert("Asia/Kolkata").tz_localize(None)
-    mask = idx.normalize() <= cutoff_ts
-    return series.iloc[mask]
-
-
-def create_rrg_chart(items_data, benchmark_data, calculator, tail_count=8, colors_map=None, cutoff_date=None):
-    """
-    Create RRG chart using Plotly
-    
-    :param items_data: Dict of {symbol: (rs_series, momentum_series, df)}
-    :param benchmark_data: Benchmark DataFrame
-    :param calculator: RRGCalculator instance
-    :param tail_count: Number of tail points to show
-    :param colors_map: Dict mapping symbol to color
-    :param cutoff_date: Optional datetime to filter data up to this date
-    """
-    fig = go.Figure()
-    
-    # Track min/max for axis limits
-    x_min, x_max = 200, 0
-    y_min, y_max = 200, 0
-    
-    # Plot each item
-    for symbol, (rs_series, momentum_series, df) in items_data.items():
-        # Filter data up to cutoff_date if provided
-        if cutoff_date is not None:
-            # Convert cutoff_date to pandas Timestamp and normalize to date only (no time component)
-            cutoff_ts = pd.Timestamp(cutoff_date) if not isinstance(cutoff_date, pd.Timestamp) else cutoff_date
-            cutoff_ts = cutoff_ts.normalize()  # Remove time component for exact date matching
-            
-            # Filter series to only include dates up to and including cutoff_date.
-            # Normalize index dates so a weekly bar matches the selected calendar day.
-            rs_series = _clip_to_cutoff(rs_series, cutoff_ts)
-            momentum_series = _clip_to_cutoff(momentum_series, cutoff_ts)
-        
-        # A series shorter than the tail is still drawn. Only an empty overlap is skipped.
-        tail = finite_tail(rs_series, momentum_series, tail_count)
-        if tail is None:
-            continue
-        rs_tail = tail["rs"]
-        momentum_tail = tail["mo"]
-        current_rs = float(rs_tail.iloc[-1])
-        current_momentum = float(momentum_tail.iloc[-1])
-        
-        # Get unique color for this symbol
-        color = colors_map.get(symbol, "#000000") if colors_map else "#000000"
-        
-        # Update min/max
-        x_min = min(x_min, rs_tail.min())
-        x_max = max(x_max, rs_tail.max())
-        y_min = min(y_min, momentum_tail.min())
-        y_max = max(y_max, momentum_tail.max())
-        
-        # Add tail line
-        fig.add_trace(go.Scatter(
-            x=rs_tail.values,
-            y=momentum_tail.values,
-            mode='lines+markers',
-            name=symbol,
-            line=dict(color=color, width=2),
-            marker=dict(size=8, color=color),
-            hovertemplate=f'<b>{symbol}</b><br>' +
-                         'RS: %{x:.2f}<br>' +
-                         'Momentum: %{y:.2f}<br>' +
-                         '<extra></extra>',
-            showlegend=True
-        ))
-        
-        # Add current point with label
-        fig.add_trace(go.Scatter(
-            x=[current_rs],
-            y=[current_momentum],
-            mode='markers+text',
-            name=f'{symbol} (Current)',
-            marker=dict(size=15, color=color, symbol='circle'),
-            text=[symbol],
-            textposition="top center",
-            textfont=dict(size=10, color=color),
-            hovertemplate=f'<b>{symbol}</b><br>' +
-                         f'RS: {current_rs:.2f}<br>' +
-                         f'Momentum: {current_momentum:.2f}<br>' +
-                         f'Quadrant: {calculator.get_quadrant(current_rs, current_momentum)}<br>' +
-                         '<extra></extra>',
-            showlegend=False
-        ))
-    
-    # Calculate symmetric range around center (100, 100)
-    # The center point (100, 100) should always be exactly in the middle
-    center_x = 100
-    center_y = 100
-    
-    if x_min >= 200 or x_max <= 0:
-        # No data - use default symmetric range
-        x_range = 7  # Default range: 93 to 107 (7 units on each side)
-        y_range = 7
-    else:
-        # Calculate maximum distance from center on each axis
-        # Add reasonable padding (5% of data range, minimum 1.5 units)
-        x_data_range = x_max - x_min
-        y_data_range = y_max - y_min
-        x_padding = max(x_data_range * 0.05, 1.5)
-        y_padding = max(y_data_range * 0.05, 1.5)
-        
-        x_dist_from_center = max(abs(x_min - center_x), abs(x_max - center_x)) + x_padding
-        y_dist_from_center = max(abs(y_min - center_y), abs(y_max - center_y)) + y_padding
-        
-        # Ensure minimum range for visibility
-        x_range = max(x_dist_from_center, 7)
-        y_range = max(y_dist_from_center, 7)
-    
-    # Calculate axis limits
-    x_axis_min = center_x - x_range
-    x_axis_max = center_x + x_range
-    y_axis_min = center_y - y_range
-    y_axis_max = center_y + y_range
-    
-    # Add quadrant backgrounds (stretched to corners based on calculated ranges)
-    fig.add_shape(
-        type="rect",
-        x0=x_axis_min, y0=100, x1=center_x, y1=y_axis_max,
-        fillcolor="#b1ebff",  # Light blue - Improving
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=center_x, y0=100, x1=x_axis_max, y1=y_axis_max,
-        fillcolor="#bdffc9",  # Light green - Leading
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=center_x, y0=y_axis_min, x1=x_axis_max, y1=100,
-        fillcolor="#fff7b8",  # Light yellow - Weakening
-        layer="below",
-        line_width=0,
-    )
-    fig.add_shape(
-        type="rect",
-        x0=x_axis_min, y0=y_axis_min, x1=center_x, y1=100,
-        fillcolor="#ffb9c6",  # Light pink - Lagging
-        layer="below",
-        line_width=0,
-    )
-    
-    # Add quadrant lines
-    fig.add_hline(y=100, line_dash="dash", line_color="black", line_width=0.5)
-    fig.add_vline(x=100, line_dash="dash", line_color="black", line_width=0.5)
-    
-    # Set symmetric ranges centered at (100, 100)
-    fig.update_xaxes(
-        title_text="RS Ratio",
-        range=[x_axis_min, x_axis_max],
-        showgrid=True,
-        gridwidth=1,
-        gridcolor='lightgray'
-    )
-    fig.update_yaxes(
-        title_text="RS Momentum",
-        range=[y_axis_min, y_axis_max],
-        showgrid=True,
-        gridwidth=1,
-        gridcolor='lightgray'
-    )
-    
-    # Add quadrant labels positioned within chart bounds (after axis ranges are set)
-    # Position labels at 15% from edges, ensuring they're visible and bold
-    label_x_offset = x_range * 0.15
-    label_y_offset = y_range * 0.15
-    min_offset = 1.0  # Minimum offset to ensure visibility
-    
-    label_x_left = max(center_x - x_range + max(label_x_offset, min_offset), center_x - x_range + 1.0)
-    label_x_right = min(center_x + x_range - max(label_x_offset, min_offset), center_x + x_range - 1.0)
-    label_y_bottom = max(center_y - y_range + max(label_y_offset, min_offset), center_y - y_range + 1.0)
-    label_y_top = min(center_y + y_range - max(label_y_offset, min_offset), center_y + y_range - 1.0)
-    
-    fig.add_annotation(
-        x=label_x_left, 
-        y=label_y_top, 
-        text="<b>Improving</b>", 
-        showarrow=False, 
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_right, 
-        y=label_y_top, 
-        text="<b>Leading</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_right, 
-        y=label_y_bottom, 
-        text="<b>Weakening</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    fig.add_annotation(
-        x=label_x_left, 
-        y=label_y_bottom, 
-        text="<b>Lagging</b>", 
-        showarrow=False,
-        font=dict(size=13, color="black", family="Arial Black"),
-        bgcolor="rgba(255,255,255,0.7)",
-        bordercolor="black",
-        borderwidth=1
-    )
-    
-    # Update title with cutoff date if provided
-    title_date = cutoff_date.strftime('%d %b %Y') if cutoff_date else datetime.now().strftime('%d %b %Y')
-    chart_height, bottom_margin = _rrg_chart_bottom_room(len(items_data), animated=False)
-    fig.update_layout(
-        title=f"RRG Chart - {st.session_state.get('benchmark_name', DEFAULT_BENCHMARK)} ({st.session_state.get('timeframe', 'daily').upper()}) - {title_date}",
-        height=chart_height,
-        hovermode='closest',
-        template='plotly_white',
-        margin=dict(b=bottom_margin, l=50, r=50, t=50),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=-0.2,
-            xanchor="center",
-            x=0.5
-        )
-    )
-    
-    return fig
-
-
-def _rrg_precompute_key(items_data):
-    """Identity of the Selected Items set a precomputed chart was built from."""
-    return (
-        tuple(sorted(items_data.keys())) if items_data else (),
-        st.session_state.get('tail_count', 8),
-        st.session_state.get('computation_method', 'Enhanced'),
-        st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
-    )
-
-
-def generate_chart():
-    """Generate RRG chart based on current selections and settings"""
-    st.session_state["rrg_chart_omitted"] = []
-    st.session_state["rrg_chart_block"] = None
-    # Get selected items ONLY from the active tab
-    all_selected = []
-    active_tab = st.session_state.get('active_tab', 'Index')
-    
-    # Only add items from the active tab
-    if active_tab == "Index":
-        for idx in st.session_state.selected_indices:
-            token = idx.get("token")
-            all_selected.append(("Index", idx["symbol"], idx["name"], token))
-    elif active_tab == "Stock":
-        for stock in st.session_state.selected_stocks:
-            # Use .get() to handle missing token key gracefully
-            token = stock.get("token")
-            all_selected.append(("Stock", stock["symbol"], stock["name"], token))
-    elif active_tab == "ETF":
-        for etf in st.session_state.selected_etfs:
-            token = etf.get("token")
-            all_selected.append(("ETF", etf["symbol"], etf["name"], token))
-    
-    # Always return a chart (even if no items selected, will show quadrants only)
-    # Initialize items_data as empty dict if no selections
-    items_data = {}
-    calculator = None
-    benchmark_df = None
-    
-    # Get computation method
-    use_standard_jdk = st.session_state.get('computation_method', 'Enhanced') == 'Standard JDK'
-    timeframe = st.session_state.get('timeframe', 'weekly')
-    
-    # For Standard JDK, period is used for ROC calculation (taken from roc_shift slider)
-    # For Enhanced, roc_shift is used for ROC calculation
-    roc_shift = st.session_state.get('roc_shift', 10)
-    if use_standard_jdk:
-        # Standard JDK uses period for ROC calculation
-        standard_period = roc_shift
-    else:
-        # Enhanced uses roc_shift for ROC calculation
-        standard_period = st.session_state.get('roc_period', 20)  # Deprecated, kept for compatibility
-    
-    if not all_selected:
-        # Return empty chart with just quadrants
-        calculator = RRGCalculator(
-            window=st.session_state.get('window', 14),
-            period=standard_period,
-            ema_span=14,  # Fixed in formula
-            roc_shift=roc_shift,
-            ema_roc_span=st.session_state.get('ema_roc_span', 14),
-            use_standard_jdk=use_standard_jdk
-        )
-        fig = create_rrg_chart(items_data, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-        return fig, items_data, calculator
-    
-    # Check if loader needs to be reinitialized (timeframe changed)
-    current_timeframe = st.session_state.get('timeframe', 'daily')
-    
-    needs_reinit = False
-    if st.session_state.loader is None:
-        needs_reinit = True
-    else:
-        # Check if timeframe changed
-        loader_tf = getattr(st.session_state.loader, 'tf', None)
-        if loader_tf != current_timeframe:
-            needs_reinit = True
-    
-    # Reinitialize loader if needed
-    if needs_reinit:
-        if st.session_state.loader is not None:
-            try:
-                st.session_state.loader.close()
-            except:
-                pass
-        
-        loader = initialize_api_loader()
-        if loader:
-            st.session_state.loader = loader
-        else:
-            # Return empty chart if loader fails
-            calculator = RRGCalculator(
-                window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
-                period=standard_period,
-                ema_span=14,  # Deprecated, kept for compatibility
-                roc_shift=roc_shift,
-                ema_roc_span=st.session_state.get('ema_roc_span', 14),  # m: used for EMA_RS span, RS_Ratio rolling mean, and EMA_ROC span
-                use_standard_jdk=use_standard_jdk
-            )
-            fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-            return fig, {}, calculator
-    
-    # Get benchmark
-    benchmark_symbol = BENCHMARKS.get(
-        st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
-        BENCHMARKS[DEFAULT_BENCHMARK],
-    )
-    benchmark_token = get_token(benchmark_symbol)
-    
-    if not benchmark_token:
-        st.session_state["rrg_chart_block"] = (
-            f"Benchmark {benchmark_symbol} has no token, so the chart cannot be drawn."
-        )
-        # Return empty chart if token not found
-        calculator = RRGCalculator(
-            window=st.session_state.get('window', 14),
-            period=standard_period,
-            ema_span=14,  # Fixed in formula
-            roc_shift=roc_shift,
-            ema_roc_span=st.session_state.get('ema_roc_span', 14),
-            use_standard_jdk=use_standard_jdk
-        )
-        fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-        return fig, {}, calculator
-                
-    # Get benchmark data
-    try:
-        benchmark_df = get_stock_data(st.session_state.loader, benchmark_symbol, benchmark_token)
-        if benchmark_df is None or benchmark_df.empty:
-            st.session_state["rrg_chart_block"] = (
-                f"Benchmark {benchmark_symbol} price history was not returned, so no items were drawn."
-            )
-            # Return empty chart instead of None
-            calculator = RRGCalculator(
-                window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
-                period=standard_period,
-                ema_span=14,  # Deprecated, kept for compatibility
-                roc_shift=roc_shift,
-                ema_roc_span=st.session_state.get('ema_roc_span', 14),  # m: used for EMA_RS span, RS_Ratio rolling mean, and EMA_ROC span
-                use_standard_jdk=use_standard_jdk
-            )
-            fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-            return fig, {}, calculator
-    except Exception as e:
-        st.session_state["rrg_chart_block"] = (
-            f"Benchmark {benchmark_symbol} price history was not returned, so no items were drawn."
-        )
-        # Return empty chart instead of None
-        calculator = RRGCalculator(
-            window=st.session_state.get('window', 14),
-            period=standard_period,
-            ema_span=14,  # Fixed in formula
-            roc_shift=roc_shift,
-            ema_roc_span=st.session_state.get('ema_roc_span', 14),
-            use_standard_jdk=use_standard_jdk
-        )
-        fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-        return fig, {}, calculator
-                
-    benchmark_closes = _naive_daily_index(benchmark_df['Close'])
-    st.session_state["rrg_chart_block"] = None
-
-    # Initialize calculator
-    calculator = RRGCalculator(
-        window=st.session_state.get('window', 14),
-        period=standard_period,
-        ema_span=14,  # Fixed in formula
-        roc_shift=roc_shift,
-        ema_roc_span=st.session_state.get('ema_roc_span', 14),
-        use_standard_jdk=use_standard_jdk
-    )
-    # Same benchmark series for every selected item.
-    benchmark_processed = calculator.process_series(benchmark_closes)
-
-    # Process each selected item (only from active tab - already filtered)
-    items_data = {}
-    omitted = []
-    tail_count = st.session_state.get('tail_count', 8)
-    
-    for item_type, symbol, name, token in all_selected:
-        label = name or symbol
-        # Ensure we have a valid token - try to fetch if missing or invalid
-        # Token might be None, empty string, or string "None"
-        if not token or str(token).strip() == '' or str(token).lower() == 'none':
-            token = get_token(symbol)
-            if not token:
-                omitted.append(label)
-                continue
-        
-        # Get stock data
-        item_df = get_stock_data(st.session_state.loader, symbol, token)
-        if item_df is None or item_df.empty:
-            omitted.append(label)
-            continue
-        
-        item_closes = calculator.process_series(_naive_daily_index(item_df['Close']))
-
-        # Align indices
-        common_dates = item_closes.index.intersection(benchmark_processed.index)
-        window = st.session_state.get('window', 14)
-        # For Standard JDK, use period; for Enhanced, use roc_shift
-        if use_standard_jdk:
-            min_period = standard_period
-        else:
-            min_period = roc_shift
-        
-        if len(common_dates) < window + min_period:
-            omitted.append(label)
-            continue
-        
-        item_aligned = item_closes.loc[common_dates]
-        benchmark_aligned = benchmark_processed.loc[common_dates]
-        
-        # Calculate RS and Momentum
-        try:
-            rs_series = calculator.calculate_rs(item_aligned, benchmark_aligned)
-            momentum_series = calculator.calculate_momentum(rs_series)
-                    
-            # Only store if we have valid data
-            if len(rs_series) > 0 and len(momentum_series) > 0 and finite_tail(rs_series, momentum_series, 1) is not None:
-                items_data[symbol] = (rs_series, momentum_series, item_df)
-
-                # Always update available_dates if we have new data, don't just check if empty
-                if len(rs_series) > 0:
-                    # Get all available dates from the series and normalize to date-only (no time component)
-                    all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                    # Normalize dates to date-only for consistent matching
-                    all_dates = [pd.Timestamp(d).normalize().to_pydatetime() if isinstance(d, pd.Timestamp) else pd.Timestamp(d).normalize().to_pydatetime() for d in all_dates]
-                    # Always update available_dates with dates from first item (or merge if multiple items)
-                    if not st.session_state.available_dates:
-                        st.session_state.available_dates = all_dates
-                    else:
-                        # Merge dates to ensure we have all available dates
-                        existing_dates = set(st.session_state.available_dates)
-                        new_dates = set(all_dates)
-                        merged_dates = sorted(list(existing_dates | new_dates))
-                        st.session_state.available_dates = merged_dates
-            else:
-                omitted.append(label)
-        except Exception as e:
-            omitted.append(label)
-            continue
-
-    st.session_state["rrg_chart_omitted"] = omitted
-    
-    # Generate unique colors (even if items_data is empty, chart will still be created)
-    if items_data:
-        colors = generate_unique_colors(len(items_data))
-        colors_map = {symbol: colors[i] for i, symbol in enumerate(items_data.keys())}
-    else:
-        colors_map = {}
-    
-    # Create chart (will show quadrants even if no items)
-    fig = create_rrg_chart(
-        items_data, 
-        benchmark_df if items_data else None, 
-        calculator, 
-        tail_count=tail_count,
-        colors_map=colors_map
-    )
-    
-    return fig, items_data, calculator
-
-
 def _ensure_market_loader():
-    """Reuse the chart loader, and open a new one when the timeframe changed."""
+    """Reuse the price loader, and open a new one when the timeframe changed."""
     current = st.session_state.get("timeframe", "weekly")
     loader = st.session_state.loader
     if loader is None or getattr(loader, "tf", None) != current:
@@ -1315,7 +398,7 @@ def _ensure_market_loader():
     return st.session_state.loader
 
 
-def _selected_weather_items():
+def _selected_items():
     active = st.session_state.get("active_tab", "Index")
     if active == "Index":
         rows = st.session_state.get("selected_indices", [])
@@ -1332,7 +415,7 @@ def _selected_weather_items():
     return items[:20]
 
 
-def _weather_price_book():
+def _price_book():
     """Closes for the current selection, using the same loader as the chart."""
     loader = _ensure_market_loader()
     if loader is None:
@@ -1352,7 +435,7 @@ def _weather_price_book():
     prices = {}
     names = {}
     omitted = []
-    for symbol, name, token in _selected_weather_items():
+    for symbol, name, token in _selected_items():
         if not token or str(token).strip() == "" or str(token).lower() == "none":
             token = get_token(symbol)
         if not token:
@@ -1367,14 +450,8 @@ def _weather_price_book():
     return prices, benchmark, names, benchmark_name, omitted
 
 
-def _render_market_weather(chart_slot):
-    """Market Weather uses the Enhanced readings already configured in the left pane."""
-    if st.session_state.get("computation_method", "Enhanced") == "Standard JDK":
-        chart_slot.warning(
-            "Market Weather uses the Enhanced calculation. "
-            "Switch Computation Method to Enhanced to open this view."
-        )
-        return
+def _render_sector_rotation_dynamics(chart_slot):
+    """Draw the landscape from the settings in the left pane."""
     active = st.session_state.get("active_tab", "Index")
     selected_rows = (
         st.session_state.get("selected_indices", [])
@@ -1385,7 +462,7 @@ def _render_market_weather(chart_slot):
     )
     if len(selected_rows) > 20:
         st.info("The landscape shows the first 20 selected names.")
-    book = _weather_price_book()
+    book = _price_book()
     if book is None:
         return
     prices, benchmark, names, benchmark_name, omitted = book
@@ -1394,50 +471,9 @@ def _render_market_weather(chart_slot):
     if not prices:
         chart_slot.info("Select at least one index, stock, or ETF.")
         return
-    from market_weather.dashboard import render_weather_view
+    from sector_rotation_dynamics.dashboard import render_sector_rotation_view
 
-    render_weather_view(
-        prices,
-        benchmark,
-        names,
-        benchmark_name,
-        timeframe=st.session_state.get("timeframe", "weekly"),
-        ema_roc_span=int(st.session_state.get("ema_roc_span", 14)),
-        roc_shift=int(st.session_state.get("roc_shift", 10)),
-        chart_slot=chart_slot,
-    )
-
-
-def _render_flight_dynamics(chart_slot):
-    """Flight Dynamics uses the Enhanced readings already configured in the left pane."""
-    if st.session_state.get("computation_method", "Enhanced") == "Standard JDK":
-        chart_slot.warning(
-            "Financial Flight Dynamics uses the Enhanced calculation. "
-            "Switch Computation Method to Enhanced to open this view."
-        )
-        return
-    active = st.session_state.get("active_tab", "Index")
-    selected_rows = (
-        st.session_state.get("selected_indices", [])
-        if active == "Index"
-        else st.session_state.get("selected_stocks", [])
-        if active == "Stock"
-        else st.session_state.get("selected_etfs", [])
-    )
-    if len(selected_rows) > 20:
-        st.info("The landscape shows the first 20 selected names.")
-    book = _weather_price_book()
-    if book is None:
-        return
-    prices, benchmark, names, benchmark_name, omitted = book
-    if omitted:
-        st.warning("Not drawn: " + ", ".join(omitted))
-    if not prices:
-        chart_slot.info("Select at least one index, stock, or ETF.")
-        return
-    from flight_dynamics.dashboard import render_flight_view
-
-    render_flight_view(
+    render_sector_rotation_view(
         prices,
         benchmark,
         names,
@@ -1450,13 +486,12 @@ def _render_flight_dynamics(chart_slot):
     )
 
 
-def render_rrg_tab():
+def render_dashboard():
     # Fill the default names before the selection control is created, so an empty
     # control does not wipe those names and then have them added back.
     initialize_default_items()
 
-    # User navigated from another app section → force a fresh chart (same as "Redraw RRG").
-    if st.session_state.pop("rrg_pending_generate", False):
+    if st.session_state.pop("pending_refresh", False):
         st.session_state.chart_cache_key = None
         st.session_state.cached_chart = None
         st.session_state.cached_items_data = None
@@ -1476,7 +511,7 @@ def render_rrg_tab():
         st.session_state.cached_items_data = None
         st.session_state.cached_calculator = None
 
-    # Initialize loader (will be done in generate_chart if needed)
+    # The landscape opens the price loader when it first needs history.
     
     # Three-column layout
     col_left, col_middle, col_right = st.columns([1.7, 5.6, 1.7])
@@ -1484,7 +519,7 @@ def render_rrg_tab():
     # LEFT PANE - Chart Settings
     with col_left:
         # Large heading for left pane
-        st.markdown("<h1 style='font-size: 1.8em; margin-top: 0; margin-bottom: 0.8em; font-weight: bold;'>RRG Chart: Sectoral Rotation Analysis</h1>", unsafe_allow_html=True)
+        st.markdown("<h1 style='font-size: 1.8em; margin-top: 0; margin-bottom: 0.8em; font-weight: bold;'>Sector Rotation Dynamics</h1>", unsafe_allow_html=True)
         
         st.markdown("<h4 style='font-size: 1.05em; margin-bottom: 0.3em;'>⚙️ Chart Settings</h4>", unsafe_allow_html=True)
 
@@ -1529,11 +564,11 @@ def render_rrg_tab():
 
         # Benchmark Selection. NIFTY 500 is the default; a later choice is kept.
         if (
-            not st.session_state.get("rrg_benchmark_defaulted_nifty500")
+            not st.session_state.get("benchmark_defaulted_nifty500")
             or st.session_state.get("benchmark_name") not in BENCHMARKS
         ):
             st.session_state["benchmark_name"] = DEFAULT_BENCHMARK
-            st.session_state["rrg_benchmark_defaulted_nifty500"] = True
+            st.session_state["benchmark_defaulted_nifty500"] = True
         benchmark_options = list(BENCHMARKS.keys())
         benchmark_name = st.selectbox(
             "Benchmark",
@@ -1562,589 +597,58 @@ def render_rrg_tab():
             st.session_state.loader = None
             st.session_state.previous_timeframe = timeframe
         
-        # Determine default tail count based on computation method
-        if 'computation_method' not in st.session_state:
-            st.session_state.computation_method = "Enhanced"
-        
-        if st.session_state.computation_method == "Standard JDK":
-            default_tail_count = 4
-        else:  # Enhanced
-            default_tail_count = 8
-        
-        # Tail Count slider - use session state value if exists, otherwise use default
-        # Don't set in session state before slider to avoid warning
-        tail_count_value = st.session_state.get('tail_count', default_tail_count)
+        # Trail length is a display choice. The index spans follow the timeframe.
         tail_count = st.slider(
             "Tail Count",
             min_value=2,
             max_value=10,
-            value=tail_count_value,
+            value=st.session_state.get("tail_count", 8),
             step=1,
-            key="tail_count"
+            key="tail_count",
+            help="How many completed readings the trail draws, ending at the current date.",
         )
-        
-        # RRG Calculation Settings
-        st.markdown("<h4 style='font-size: 1.05em; margin-bottom: 0.3em;'>⚙️ RRG Settings</h4>", unsafe_allow_html=True)
-        
-        # RRG Computation Method Selection - moved under RRG Settings
-        # Use CSS to make radio buttons horizontal and prevent text wrapping
-        st.markdown("""
-        <style>
-        div[data-testid="stRadio"] > div {
-            flex-direction: row;
-            display: flex;
-            gap: 20px;
-        }
-        div[data-testid="stRadio"] > div > label {
-            flex: 0 0 auto;
-            white-space: nowrap;
-            min-width: fit-content;
-        }
-        </style>
-        """, unsafe_allow_html=True)
-        
-        computation_method = st.radio(
-            "Computation Method",
-            ["Enhanced", "Standard JDK"],
-            index=0 if st.session_state.computation_method == "Enhanced" else 1,
-            key="computation_method"
-        )
-        
-        # Clear cache only when computation method actually changes (not on first load)
-        previous_computation_method = st.session_state.get('previous_computation_method')
-        if previous_computation_method is not None and previous_computation_method != computation_method:
-            # Only clear cache if method actually changed (not on first initialization)
-            st.session_state.chart_cache_key = None
-            st.session_state.cached_chart = None
-            st.session_state.cached_items_data = None
-            st.session_state.cached_calculator = None
-            # Clear precomputed charts cache when method changes
-            # Get active_tab from session state
-            active_tab_for_precompute = st.session_state.get('active_tab', 'Index')
-            precomputed_charts_key = f"precomputed_charts_{active_tab_for_precompute.lower()}"
-            if precomputed_charts_key in st.session_state:
-                del st.session_state[precomputed_charts_key]
-            # Note: We don't update tail_count here because the widget is already instantiated
-            # The user can manually change the tail count if needed
-            # The default tail count is set when the slider is created based on computation_method
-        # Always update previous_computation_method to current value
-        st.session_state.previous_computation_method = computation_method
-        
-        # Determine if Standard JDK is selected
-        use_standard_jdk = computation_method == 'Standard JDK'
-        
-        # Set default values based on timeframe and computation method
-        if use_standard_jdk:
-            # Standard JDK defaults: m and k based on timeframe
-            if timeframe == 'weekly':
-                default_ema_roc_span = 14  # m
-                default_roc_shift = 10  # k
-            elif timeframe == 'daily':
-                default_ema_roc_span = 20  # m
-                default_roc_shift = 20  # k
-            else:  # monthly
-                default_ema_roc_span = 6  # m
-                default_roc_shift = 3  # k
+
+        st.markdown("<h4 style='font-size: 1.05em; margin-bottom: 0.3em;'>Data Settings</h4>", unsafe_allow_html=True)
+
+        timeframe_changed = st.session_state.get("timeframe_changed", False)
+        default_ema_roc_span = 14
+        if timeframe == "daily":
+            default_roc_shift = 20
+        elif timeframe == "monthly":
+            default_roc_shift = 3
         else:
-            # Enhanced defaults
-            # m is fixed at 14 for all timeframes
-            default_ema_roc_span = 14
-            
-            # k varies by timeframe: 20 (Daily), 10 (Weekly), 3 (Monthly)
-            if timeframe == 'weekly':
-                default_roc_shift = 10
-            elif timeframe == 'daily':
-                default_roc_shift = 20
-            else:  # monthly
-                default_roc_shift = 3
-        
-        # For both Enhanced and Standard JDK, always update session state based on current timeframe
-        # This ensures sliders reflect the correct defaults when timeframe changes
-        # Check if timeframe or computation method changed
-        timeframe_changed = st.session_state.get('timeframe_changed', False)
-        computation_method_changed = previous_computation_method is not None and previous_computation_method != computation_method
-        
-        # Always update session state to match defaults for current timeframe and computation method
-        # For Enhanced: m stays at 14, but k changes with timeframe (20/10/3)
-        # For Standard JDK: both m and k change with timeframe
-        if use_standard_jdk:
-            # For Standard JDK, update when timeframe or computation method changes
-            if timeframe_changed or computation_method_changed:
-                st.session_state.ema_roc_span = default_ema_roc_span
-                st.session_state.roc_shift = default_roc_shift
-            else:
-                # Initialize if not exists
-                if 'ema_roc_span' not in st.session_state:
-                    st.session_state.ema_roc_span = default_ema_roc_span
-                if 'roc_shift' not in st.session_state:
-                    st.session_state.roc_shift = default_roc_shift
-        else:
-            # For Enhanced mode, always update to ensure k matches current timeframe
-            # m is always 14, k changes with timeframe (20/10/3)
-            st.session_state.ema_roc_span = default_ema_roc_span  # Always 14 for Enhanced
-            st.session_state.roc_shift = default_roc_shift  # Changes with timeframe
-        
-        # Reset timeframe_changed flag after using it
+            default_roc_shift = 10
+        if timeframe_changed or "ema_roc_span" not in st.session_state:
+            st.session_state.ema_roc_span = default_ema_roc_span
+        if timeframe_changed or "roc_shift" not in st.session_state:
+            st.session_state.roc_shift = default_roc_shift
         st.session_state.timeframe_changed = False
-        
-        # Get values from session state - sliders with key parameter will use these values
-        # The slider widget will read from session state when key is provided
-        ema_roc_span_value = st.session_state.get('ema_roc_span', default_ema_roc_span)
-        roc_shift_value = st.session_state.get('roc_shift', default_roc_shift)
-        
+
         ema_roc_span = st.slider(
             "EMA Window Period (m)",
             min_value=5,
             max_value=52,
-            value=ema_roc_span_value,
+            value=st.session_state.get("ema_roc_span", default_ema_roc_span),
             step=1,
             key="ema_roc_span",
-            help="Window period: For Enhanced (EMA span), For Standard JDK (RS EMA period m)"
+            help="Smoothing span for the price ratio and for the change in the Performance Index.",
         )
-        
         roc_shift = st.slider(
             "ROC Shift Period (k)",
             min_value=5,
             max_value=52,
-            value=roc_shift_value,
+            value=st.session_state.get("roc_shift", default_roc_shift),
             step=1,
             key="roc_shift",
-            help="Period for ROC: Enhanced uses as shift(k), Standard JDK uses as ROC lookback period (k)"
+            help="How many bars back the Performance Index is compared when the Velocity Index is calculated.",
         )
-        
-        # Keep window for backward compatibility (deprecated, now uses ema_roc_span)
-        window = st.session_state.get('window', default_ema_roc_span)
-        
-        # Keep roc_period for backward compatibility (deprecated)
-        default_roc = 52 if timeframe == "weekly" else 20
-        roc_period = st.session_state.get('roc_period', default_roc)
-    
-    # MIDDLE PANE - RRG Chart
+
+    # MIDDLE PANE - Sector Rotation Dynamics
     with col_middle:
-        # Reserved first so the chart stays above the time slider. Filled after the figure exists.
         chart_slot = st.empty()
         initialize_default_items()
+        _render_sector_rotation_dynamics(chart_slot)
 
-        view = st.radio(
-            "View",
-            ["Current chart", "Market Weather", "Financial Flight Dynamics"],
-            horizontal=True,
-            key="viz_mode",
-        )
-        if view == "Market Weather":
-            _render_market_weather(chart_slot)
-        elif view == "Financial Flight Dynamics":
-            _render_flight_dynamics(chart_slot)
-        else:
-        
-            # Always generate chart (auto-refresh) - chart will always be visible
-            active_tab = st.session_state.get('active_tab', 'Index')
-        
-            # Initialize default items if needed (only called once here to prevent double generation)
-            prev_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
-                len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
-                len(st.session_state.get('selected_etfs', []))
-            )
-            initialize_default_items()
-            new_selected_count = len(st.session_state.get('selected_indices', [])) if active_tab == "Index" else (
-                len(st.session_state.get('selected_stocks', [])) if active_tab == "Stock" else 
-                len(st.session_state.get('selected_etfs', []))
-            )
-        
-            # If items were just initialized, clear cache to force regeneration
-            # Use a flag to prevent clearing cache multiple times in the same run
-            initialization_key = f"items_initialized_{active_tab}_{new_selected_count}"
-            if new_selected_count > prev_selected_count:
-                if st.session_state.get(initialization_key) != new_selected_count:
-                    st.session_state.chart_cache_key = None
-                    st.session_state.cached_chart = None
-                    st.session_state.cached_items_data = None
-                    st.session_state.cached_calculator = None
-                    st.session_state[initialization_key] = new_selected_count
-        
-            # Create a cache key based on all factors that affect the chart
-            # This prevents regeneration when just searching (not selecting)
-            def get_chart_cache_key():
-                active_tab = st.session_state.get('active_tab', 'Index')
-                # Get selected items for active tab only
-                if active_tab == "Index":
-                    selected_items = tuple(sorted([idx['symbol'] for idx in st.session_state.selected_indices]))
-                elif active_tab == "Stock":
-                    selected_items = tuple(sorted([stock['symbol'] for stock in st.session_state.selected_stocks]))
-                else:  # ETF
-                    selected_items = tuple(sorted([etf['symbol'] for etf in st.session_state.selected_etfs]))
-            
-                # NOTE: cutoff_date is NOT included in cache key
-                # We use precomputed charts for different dates, so cutoff_date changes don't trigger regeneration
-                # cutoff_date only affects which precomputed chart to display
-            
-                return (
-                    active_tab,
-                    selected_items,
-                    st.session_state.get('benchmark_name', DEFAULT_BENCHMARK),
-                    st.session_state.get('timeframe', 'weekly'),
-                    st.session_state.get('tail_count', 8),
-                    st.session_state.get('window', 14),
-                    st.session_state.get('roc_shift', 10),
-                    st.session_state.get('ema_roc_span', 14),
-                    st.session_state.get('computation_method', 'Enhanced'),  # Include computation method in cache key
-                    st.session_state.get('data_provider', DATA_PROVIDER_DEFAULT),
-                    # cutoff_date is NOT included - we use precomputed charts for different dates
-                )
-        
-            current_cache_key = get_chart_cache_key()
-        
-            # Only regenerate chart if cache key changed (selections or settings changed)
-            # Also regenerate if items were just initialized (new items added) or on first load
-            items_just_initialized = new_selected_count > prev_selected_count
-            is_first_load = not st.session_state.get("is_initialized", False)
-            has_items_but_no_chart = (new_selected_count > 0 and 
-                                      (st.session_state.cached_chart is None or 
-                                       st.session_state.chart_cache_key is None))
-        
-            # Force regeneration on first load if we have items, or if cache key doesn't match, or if chart is missing
-            # Also handle case where both cache keys are None (first load) - they match but we still need to generate
-            cache_keys_match = (st.session_state.chart_cache_key == current_cache_key and 
-                               st.session_state.chart_cache_key is not None)
-            # One saved result per tab and settings combination. Switching
-            # Index / Stock / ETF does not rebuild a chart that is already done.
-            # Redraw and the first load leave the cache key empty, so they rebuild.
-            result_cache = st.session_state.setdefault("rrg_result_cache", {})
-            explicit_regen = (
-                st.session_state.chart_cache_key is None
-                or items_just_initialized
-                or (is_first_load and new_selected_count > 0)
-            )
-            stored_result = None if explicit_regen else result_cache.get(current_cache_key)
-
-            if stored_result is not None:
-                fig, items_data, calculator, omitted, block = stored_result
-                st.session_state.cached_chart = fig
-                st.session_state.cached_items_data = items_data
-                st.session_state.cached_calculator = calculator
-                st.session_state.chart_cache_key = current_cache_key
-                st.session_state["rrg_chart_omitted"] = omitted
-                st.session_state["rrg_chart_block"] = block
-                if items_data:
-                    for symbol, (rs_series, momentum_series, df) in items_data.items():
-                        if len(rs_series) > 0:
-                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                            st.session_state.available_dates = all_dates
-                            break
-            elif (not cache_keys_match or 
-                st.session_state.cached_chart is None or
-                items_just_initialized or
-                has_items_but_no_chart or
-                (is_first_load and new_selected_count > 0)):
-                # Preserve available_dates temporarily during regeneration
-                previous_available_dates = st.session_state.get('available_dates', [])
-            
-                # Reset animation state when chart is regenerated (but preserve available_dates)
-                # Don't clear available_dates - it will be repopulated by generate_chart() if needed
-                # Only clear if we're sure new data will be available
-                st.session_state.animation_date_index = None
-                st.session_state.is_animating = False
-            
-                with st.spinner(f"Generating RRG chart for {active_tab}..."):
-                    fig, items_data, calculator = generate_chart()
-            
-                # If available_dates wasn't populated by generate_chart(), restore previous dates
-                # This ensures slider always has dates to work with
-                if not st.session_state.available_dates and previous_available_dates:
-                    st.session_state.available_dates = previous_available_dates
-                # Also try to extract from items_data if still empty
-                elif not st.session_state.available_dates and items_data:
-                    for symbol, (rs_series, momentum_series, df) in items_data.items():
-                        if len(rs_series) > 0:
-                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                            st.session_state.available_dates = all_dates
-                            break
-            
-                # Cache the chart
-                st.session_state.cached_chart = fig
-                st.session_state.cached_items_data = items_data
-                st.session_state.cached_calculator = calculator
-                st.session_state.chart_cache_key = current_cache_key
-                result_cache[current_cache_key] = (
-                    fig,
-                    items_data,
-                    calculator,
-                    list(st.session_state.get("rrg_chart_omitted") or []),
-                    st.session_state.get("rrg_chart_block"),
-                )
-                while len(result_cache) > 6:
-                    result_cache.pop(next(iter(result_cache)))
-            
-                # Mark as initialized AFTER chart is successfully generated
-                # This ensures first load detection works correctly
-                if is_first_load:
-                    st.session_state.is_initialized = True
-            else:
-                # Use cached chart
-                fig = st.session_state.cached_chart
-                items_data = st.session_state.cached_items_data
-                calculator = st.session_state.cached_calculator
-            
-                # FIX: Always extract dates from cached items_data to ensure synchronization
-                if items_data:
-                    # Extract dates from cached items_data
-                    for symbol, (rs_series, momentum_series, df) in items_data.items():
-                        if len(rs_series) > 0:
-                            all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                            all_dates = [pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d for d in all_dates]
-                            # Always update available_dates with dates from cached data
-                            st.session_state.available_dates = all_dates
-                            break
-        
-            # Animation using Plotly's built-in frames
-            available_dates = st.session_state.get('available_dates', [])
-        
-            # Get per-tab animation state
-            active_tab = st.session_state.get('active_tab', 'Index')
-            if active_tab == "Index":
-                animation_key = "use_animation_index"
-            elif active_tab == "Stock":
-                animation_key = "use_animation_stock"
-            else:  # ETF
-                animation_key = "use_animation_etf"
-        
-            # Initialize animation state for this tab if not exists
-            if animation_key not in st.session_state:
-                st.session_state[animation_key] = False
-        
-            # FIX 1: Always extract dates from items_data and update available_dates
-            # This ensures dates are always synchronized with current items_data
-            if items_data:
-                extracted_dates = []
-                for symbol, (rs_series, momentum_series, df) in items_data.items():
-                    if len(rs_series) > 0:
-                        # Normalize dates to date-only (no time component) for consistent matching
-                        all_dates = sorted(set(rs_series.index.tolist() + momentum_series.index.tolist()))
-                        all_dates = [pd.Timestamp(d).normalize().to_pydatetime() if isinstance(d, pd.Timestamp) else pd.Timestamp(d).normalize().to_pydatetime() for d in all_dates]
-                        extracted_dates = all_dates
-                        break
-            
-                # ALWAYS update available_dates if we have extracted dates from items_data
-                # This ensures dates are always synchronized with current data
-                if extracted_dates:
-                    st.session_state.available_dates = extracted_dates
-                    available_dates = extracted_dates
-        
-            # Initialize cutoff_date key for this tab
-            cutoff_date_key = f"cutoff_date_{active_tab.lower()}"
-            if cutoff_date_key not in st.session_state:
-                st.session_state[cutoff_date_key] = None
-        
-            # Get per-tab animation state BEFORE chart creation
-            active_tab_for_animation = st.session_state.get('active_tab', 'Index')
-            if active_tab_for_animation == "Index":
-                animation_key = "use_animation_index"
-            elif active_tab_for_animation == "Stock":
-                animation_key = "use_animation_stock"
-            else:  # ETF
-                animation_key = "use_animation_etf"
-        
-            # Initialize animation state for this tab if not exists
-            if animation_key not in st.session_state:
-                st.session_state[animation_key] = False
-        
-            # Read the checkbox state before the chart is built. The checkbox itself is drawn
-            # under the chart, after this figure exists.
-            use_animation = bool(st.session_state.get(animation_key, False))
-        
-            # Generate colors map early so it's available for precomputation
-            colors = generate_unique_colors(len(items_data)) if items_data else []
-            colors_map = {symbol: colors[i] for i, symbol in enumerate(items_data.keys())} if items_data else {}
-        
-            # Time Period slider - positioned BEFORE chart generation to update cutoff_date first
-            cutoff_date = None
-            if available_dates and items_data:
-                # Filter available dates based on timeframe for slider
-                timeframe = st.session_state.get('timeframe', 'daily')
-                if timeframe == 'daily':
-                    max_days = 180  # 6 months for daily charts
-                elif timeframe == 'weekly':
-                    max_days = 365  # 1 year for weekly charts
-                else:  # monthly
-                    max_days = 2190  # 6 years for monthly charts
-            
-                # Filter dates based on timeframe
-                filtered_dates = []
-                if available_dates:
-                    latest_date = available_dates[-1]
-                    if isinstance(latest_date, pd.Timestamp):
-                        latest_date = latest_date.to_pydatetime()
-                    earliest_allowed = latest_date - timedelta(days=max_days)
-                
-                    for d in available_dates:
-                        d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
-                        if d_dt >= earliest_allowed:
-                            filtered_dates.append(d_dt)
-            
-                if not filtered_dates and available_dates:
-                    filtered_dates = available_dates
-            
-                # Create slider for time period selection
-                if filtered_dates:
-                    # Initialize slider index if not set
-                    slider_index_key = f"time_period_slider_index_{active_tab.lower()}"
-                    if slider_index_key not in st.session_state:
-                        st.session_state[slider_index_key] = len(filtered_dates) - 1
-                
-                    # Ensure index is within bounds
-                    max_index = len(filtered_dates) - 1
-                    if st.session_state[slider_index_key] > max_index:
-                        st.session_state[slider_index_key] = max_index
-                    elif st.session_state[slider_index_key] < 0:
-                        st.session_state[slider_index_key] = 0
-                
-                    # Create date labels for slider
-                    date_labels = [d.strftime('%d %b %Y') for d in filtered_dates]
-                
-                    # Time Period slider
-                    selected_index = st.select_slider(
-                        "Time Period",
-                        options=list(range(len(filtered_dates))),
-                        value=st.session_state[slider_index_key],
-                        format_func=lambda x: date_labels[x] if x < len(date_labels) else "",
-                        key=f"time_period_slider_{active_tab.lower()}"
-                    )
-                
-                    # Update session state and cutoff_date
-                    st.session_state[slider_index_key] = selected_index
-                    if selected_index < len(filtered_dates):
-                        selected_date = filtered_dates[selected_index]
-                        # Normalize the date to remove time component for exact matching
-                        if isinstance(selected_date, pd.Timestamp):
-                            selected_date = selected_date.normalize()
-                        else:
-                            selected_date = pd.Timestamp(selected_date).normalize()
-                        st.session_state[cutoff_date_key] = selected_date
-                        cutoff_date = selected_date
-                    else:
-                        # Use stored cutoff_date if slider index is invalid
-                        cutoff_date = st.session_state.get(cutoff_date_key, None)
-            else:
-                # No slider available, use stored cutoff_date or None
-                cutoff_date = st.session_state.get(cutoff_date_key, None)
-        
-            # Create chart based on animation state
-            if available_dates and items_data and use_animation:
-                # Create animated chart with Plotly frames
-                tail_count = st.session_state.get('tail_count', 8)
-            
-                # Filter available dates based on timeframe for animation
-                timeframe = st.session_state.get('timeframe', 'daily')
-                if timeframe == 'daily':
-                    max_days = 180  # 6 months for daily charts
-                elif timeframe == 'weekly':
-                    max_days = 365  # 1 year for weekly charts
-                else:  # monthly
-                    max_days = 2190  # 6 years for monthly charts
-            
-                filtered_available_dates = []
-                if available_dates:
-                    latest_date = available_dates[-1]
-                    if isinstance(latest_date, pd.Timestamp):
-                        latest_date = latest_date.to_pydatetime()
-                    earliest_allowed = latest_date - timedelta(days=max_days)
-                
-                    for d in available_dates:
-                        d_dt = pd.Timestamp(d).to_pydatetime() if isinstance(d, pd.Timestamp) else d
-                        if d_dt >= earliest_allowed:
-                            filtered_available_dates.append(d_dt)
-            
-                if not filtered_available_dates and available_dates:
-                    filtered_available_dates = available_dates
-            
-                with st.spinner("Preparing animation frames..."):
-                    fig = create_rrg_chart_with_animation(
-                        items_data,
-                        calculator,
-                        tail_count=tail_count,
-                        colors_map=colors_map,
-                        filtered_dates=filtered_available_dates
-                    )
-            else:
-                # Create static chart with cutoff date
-                # Try to use precomputed chart if available
-                precomputed_charts_key = f"precomputed_charts_{active_tab.lower()}"
-                precomputed_cache_key = f"precomputed_cache_key_{active_tab.lower()}"
-                # A chart built for a previous Selected Items list must not replace the new one.
-                precomputed_matches = (
-                    st.session_state.get(precomputed_cache_key) == _rrg_precompute_key(items_data)
-                )
-                if cutoff_date and precomputed_matches and precomputed_charts_key in st.session_state:
-                    # Normalize cutoff_date for lookup
-                    if isinstance(cutoff_date, pd.Timestamp):
-                        cutoff_key = cutoff_date.normalize()
-                    else:
-                        cutoff_key = pd.Timestamp(cutoff_date).normalize()
-                
-                    precomputed_charts = st.session_state[precomputed_charts_key]
-                    if cutoff_key in precomputed_charts:
-                        # Use precomputed chart - instant update!
-                        fig = precomputed_charts[cutoff_key]
-                    else:
-                        # Fallback to generating chart if precomputed not available
-                        fig = create_rrg_chart(
-                            items_data,
-                            None,
-                            calculator,
-                            tail_count=st.session_state.get('tail_count', 8),
-                            colors_map=colors_map,
-                            cutoff_date=cutoff_date
-                        )
-                else:
-                    # No precomputed charts available, generate normally
-                    fig = create_rrg_chart(
-                        items_data,
-                        None,
-                        calculator,
-                        tail_count=st.session_state.get('tail_count', 8),
-                        colors_map=colors_map,
-                        cutoff_date=cutoff_date
-                    )
-        
-            # Always display chart (even if empty, shows quadrants)
-            if fig:
-                with chart_slot.container():
-                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_chart")
-                    _rrg_block = st.session_state.get("rrg_chart_block")
-                    _rrg_omitted = st.session_state.get("rrg_chart_omitted") or []
-                    if _rrg_block:
-                        st.warning(_rrg_block)
-                    elif _rrg_omitted:
-                        st.warning("Not drawn: " + ", ".join(_rrg_omitted))
-                    st.checkbox("Enable Animation", key=animation_key)
-                st.session_state.current_items_data = items_data
-                st.session_state.current_calculator = calculator
-        
-            # Fallback: create empty chart with quadrants if no fig
-            if not fig:
-                # Get computation method for fallback calculator
-                use_standard_jdk_fallback = st.session_state.get('computation_method', 'Enhanced') == 'Standard JDK'
-                roc_shift_fallback = st.session_state.get('roc_shift', 10)
-                if use_standard_jdk_fallback:
-                    standard_period_fallback = roc_shift_fallback
-                else:
-                    standard_period_fallback = st.session_state.get('roc_period', 20)  # Deprecated, kept for compatibility
-            
-                calculator = RRGCalculator(
-                    window=st.session_state.get('window', 14),  # Deprecated, kept for compatibility
-                    period=standard_period_fallback,
-                    ema_span=14,  # Deprecated, kept for compatibility
-                    roc_shift=roc_shift_fallback,
-                    ema_roc_span=st.session_state.get('ema_roc_span', 14),  # m: used for EMA_RS span, RS_Ratio rolling mean, and EMA_ROC span
-                    use_standard_jdk=use_standard_jdk_fallback
-                )
-                fig = create_rrg_chart({}, None, calculator, tail_count=st.session_state.get('tail_count', 8))
-                with chart_slot.container():
-                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": True}, key="rrg_empty_chart")
-                    st.checkbox("Enable Animation", key=animation_key)
-    
     # RIGHT PANE - Selection Buttons and Lists
     with col_right:
         # Three buttons for Index, Stock, ETF (no header to save space)
@@ -2263,7 +767,7 @@ def render_rrg_tab():
                     st.session_state.selected_indices_customized = True
                 st.session_state.selected_indices = new_list
                 if selection_changed:
-                    st.session_state.pop("flight_scene_cache", None)
+                    st.session_state.pop("sector_rotation_scene_cache", None)
                 
                 if selection_changed:
                     st.rerun()
@@ -2529,7 +1033,7 @@ def render_rrg_tab():
                     st.session_state.selected_etfs_customized = True
                 st.session_state.selected_etfs = new_list
                 if selection_changed:
-                    st.session_state.pop("flight_scene_cache", None)
+                    st.session_state.pop("sector_rotation_scene_cache", None)
                 
                 if selection_changed:
                     st.rerun()
@@ -2599,11 +1103,10 @@ def render_rrg_tab():
             else:
                 st.info("No ETFs selected")
 
-        # Manual control to redraw the RRG chart using the current Selected Items
         redraw_col_left, redraw_col_center, redraw_col_right = st.columns([1, 2, 1])
         with redraw_col_center:
-            if st.button("🔄 Redraw RRG", key="redraw_rrg_chart"):
-                # Clear cached chart and related data so it is regenerated
+            if st.button("Refresh", key="refresh_landscape"):
+                st.session_state.pop("sector_rotation_scene_cache", None)
                 st.session_state.chart_cache_key = None
                 st.session_state.cached_chart = None
                 st.session_state.cached_items_data = None
@@ -2622,230 +1125,152 @@ def render_rrg_tab():
                 # Trigger rerun so the chart is regenerated based on current selections
                 st.rerun()
     
-    # Tabs for Data Table, RRG Computation, and About
-    tab1, tab2, tab3 = st.tabs(["📋 Current RRG Values", "🔢 RRG Computation", "ℹ️ About RRG Charts"])
-    
+    # Readings, the calculation, and how to read the landscape.
+    tab1, tab2, tab3 = st.tabs(["Current Readings", "Computation Method", "About Visualization"])
+
     with tab1:
-        if 'current_items_data' in st.session_state and 'current_calculator' in st.session_state:
-            items_data = st.session_state.current_items_data
-            calculator = st.session_state.current_calculator
-            
-            data_rows = []
-            for symbol, (rs_series, momentum_series, _) in items_data.items():
-                # Check if series have data before accessing
-                if len(rs_series) == 0 or len(momentum_series) == 0:
-                    continue
-                
-                try:
-                    current_rs = rs_series.iloc[-1]
-                    current_momentum = momentum_series.iloc[-1]
-                    quadrant = calculator.get_quadrant(current_rs, current_momentum)
-                    data_rows.append({
-                        "Symbol": symbol,
-                        "RS Ratio": f"{current_rs:.2f}",
-                        "RS Momentum": f"{current_momentum:.2f}",
-                        "Quadrant": quadrant
-                    })
-                except (IndexError, KeyError) as e:
-                    # Skip items with invalid data
-                    continue
-                
-            if data_rows:
-                df_display = pd.DataFrame(data_rows)
-                st.dataframe(df_display, width="stretch")
-            else:
-                st.info("No data available. Select items to generate RRG chart.")
+        readings = st.session_state.get("latest_readings") or []
+        if readings:
+            st.dataframe(pd.DataFrame(readings), width="stretch", hide_index=True)
+            st.caption("Latest completed date. 100 is the benchmark on every index. A name on a benchmark plane is exactly 100 on at least one index.")
         else:
-            st.info("No data available. Select items to generate RRG chart.")
-    
+            st.info("Readings appear after the landscape has a completed date.")
+
     with tab2:
-        st.markdown("## RRG Computation Methods")
-        st.markdown("This section explains how RS_Ratio and RS_Momentum are calculated using both the Enhanced Implementation and Standard JdK methodology.")
-        
-        st.markdown("---")
-        
-        # RS-Ratio Section
-        st.markdown("### RS-Ratio Calculation")
-        
-        st.markdown("#### Enhanced Implementation (EMA-Based Ratio Normalization)")
+        formula_dir = Path(__file__).resolve().parent / "imgs"
         st.markdown("""
-        **Step 1: Calculate Relative Strength**
+        ## Computation Method
+
+        Both the Performance Index and the Velocity Index use an exponential moving average. The span **m** defaults to 14 on every timeframe. The smoothing weight is
+
         ```
-        RS = Stock_Close / Benchmark_Close
+        α = 2 / (m + 1)
         ```
-        
-        **Step 2: Calculate Exponential Moving Average**
-        ```
-        EMA_RS(t) = α × RS(t) + (1-α) × EMA_RS(t-1)
-        where α = 2/(m+1), m = 14 (default)
-        ```
-        
-        **Step 3: Calculate RS-Ratio**
-        ```
-        RS_Ratio = 100 × (EMA_RS / Rolling_Mean(EMA_RS, m))
-        ```
+
+        The Velocity Index also uses a shift **k**. Changing the timeframe restores k to 20 on daily bars, 10 on weekly bars, and 3 on monthly bars. Both spans can be moved in Data Settings.
+
+        ### Performance Index
+
+        The price ratio is the sector close divided by the benchmark close. That ratio is smoothed, then compared with its own rolling mean over the same span m.
         """)
-        
-        st.markdown("**Key Advantages:**")
-        st.markdown("- ✅ **EMA weighting**: Recent data gets exponentially more weight → faster trend detection")
-        st.markdown("- ✅ **Ratio normalization**: Direct interpretation (105 = 5% above recent average)")
-        st.markdown("- ✅ **Reduced lag**: Responds 2-3 periods earlier than SMA-based methods")
-        
-        st.markdown("---")
-        
-        st.markdown("#### Standard JdK Implementation (EMA Smoothing with Z-Score Normalization)")
+        image_col, _spacer = st.columns([3, 2])
+        image_col.image(str(formula_dir / "performance_index.png"))
         st.markdown("""
-        **Step 1: Calculate Relative Strength**
+        Formulas in text:
+
         ```
-        RS = Stock_Close / Benchmark_Close
+        PriceRatio(t) = Close_sector(t) / Close_benchmark(t)
+
+        Smoothed(t) = α × PriceRatio(t) + (1 − α) × Smoothed(t − 1)
+                      where α = 2 / (m + 1)
+
+        PerformanceIndex(t) = 100 × Smoothed(t) / RollingMean(Smoothed, m)
         ```
-        
-        **Step 2: Calculate JdK Relative Strength (EMA Smoothing)**
-        ```
-        JdK_RS(t) = α × RS(t) + (1-α) × JdK_RS(t-1)
-        where α = 2/(m+1), m = 14 (default, RS EMA period)
-        ```
-        
-        **Step 3: Calculate RS-Ratio using Z-Score**
-        ```
-        RS_Ratio = 100 + 10 × (JdK_RS - Rolling_Mean(JdK_RS, m)) / Rolling_StdDev(JdK_RS, m)
-        ```
+
+        A reading of 100 means the smoothed price ratio is at its own recent average. A reading of 105 means that smoothed ratio is 5% above its rolling mean. It is not a percent price return against the benchmark.
+
+        The exponential average gives more weight to recent closes than an equal-weighted average of the same window, so the index turns when the price ratio leaves its recent baseline.
+
+        ### Velocity Index
+
+        The change compares the Performance Index with its value k bars earlier. That change is smoothed with the same span m, then placed on a scale where 100 means no change.
         """)
-        
-        st.markdown("**Characteristics:**")
-        st.markdown("- ✅ Uses EMA smoothing for faster response than pure SMA-based methods")
-        st.markdown("- ⚠️ Z-score normalization requires statistical interpretation")
-        st.markdown("- ⚠️ More sensitive to volatility spikes compared to ratio normalization")
-        
-        st.markdown("---")
-        
-        # RS-Momentum Section
-        st.markdown("### RS-Momentum Calculation")
-        
-        st.markdown("#### Enhanced Implementation (EMA-Based Percentage Scaling)")
+        image_col, _spacer = st.columns([3, 2])
+        image_col.image(str(formula_dir / "velocity_index.png"))
         st.markdown("""
-        **Step 1: Calculate Rate of Change**
+        Formulas in text:
+
         ```
-        ROC(t) = (RS_Ratio(t) - RS_Ratio(t-k)) / RS_Ratio(t-k)
-        where k = 10 (default, short-term momentum)
+        Change(t) = (PerformanceIndex(t) − PerformanceIndex(t − k)) / PerformanceIndex(t − k)
+
+        SmoothedChange(t) = α × Change(t) + (1 − α) × SmoothedChange(t − 1)
+                            where α = 2 / (m + 1)
+
+        VelocityIndex(t) = 100 + 100 × SmoothedChange(t)
         ```
-        
-        **Step 2: Calculate Exponential Moving Average of ROC**
-        ```
-        EMA_ROC(t) = α × ROC(t) + (1-α) × EMA_ROC(t-1)
-        where α = 2/(m+1), m = 14
-        ```
-        
-        **Step 3: Calculate RS-Momentum**
-        ```
-        RS_Momentum = 100 + 100 × EMA_ROC
-        ```
+
+        A reading of 100 means the smoothed change was zero. A reading of 102 means that smoothed change was +0.02, which is a 2% rise in the Performance Index over the k-bar shift, after smoothing. It is not a price return.
+
+        k is the ROC Shift Period in Data Settings. The default looks back far enough to see the current swing and not a full year of older bars.
+
+        ### Acceleration Index
+
+        Acceleration is the one-bar change in the Velocity Index, placed on the same 100 origin. It is not smoothed again.
         """)
-        
-        st.markdown("**Key Advantages:**")
-        st.markdown("- ✅ **Direct percentage**: Momentum of 102 = 2% positive momentum (no conversion needed)")
-        st.markdown("- ✅ **Short lookback (k=10)**: Captures recent momentum relevant for current swing trade")
-        st.markdown("- ✅ **Faster signals**: EMA smoothing detects acceleration/deceleration earlier")
-        
-        st.markdown("---")
-        
-        st.markdown("#### Standard JdK Implementation (ROC of Smoothed RS with Z-Score Normalization)")
+        image_col, _spacer = st.columns([3, 2])
+        image_col.image(str(formula_dir / "acceleration_index.png"))
         st.markdown("""
-        **Step 1: Calculate Rate of Change of JdK_RS**
+        Formulas in text:
+
         ```
-        ROC(t) = (JdK_RS(t) - JdK_RS(t-k)) / JdK_RS(t-k)
-        where k = 10 (default, ROC lookback period)
+        AccelerationIndex(t) = 100 + (VelocityIndex(t) − VelocityIndex(t − 1))
         ```
-        
-        **Step 2: Calculate JdK_ROC (EMA Smoothing of ROC)**
+
+        A reading of 100 means the Velocity Index was unchanged from the previous completed bar. A calendar gap leaves that change missing, so a hole in the history is not treated as a real step.
+
+        Above 100, the Velocity Index rose on the latest bar. That rise is what later shows up as a higher Performance Index, so it is the near-term signal on the landscape.
+
+        ### How a reading sits in the cube
+
+        | Index | At 100 | Above 100 |
+        |---|---|---|
+        | Performance Index | The smoothed price ratio is at its rolling mean | The smoothed ratio is above that mean |
+        | Velocity Index | The smoothed change in the Performance Index was zero | The Performance Index has been rising |
+        | Acceleration Index | The Velocity Index was unchanged on the last bar | The Velocity Index rose on the last bar |
+
+        Position score is the average of the three distances from 100:
+
         ```
-        JdK_ROC(t) = α × ROC(t) + (1-α) × JdK_ROC(t-1)
-        where α = 2/(m+1), m = 14
+        PositionScore = ((PerformanceIndex − 100) + (VelocityIndex − 100) + (AccelerationIndex − 100)) / 3
         ```
-        
-        **Step 3: Calculate RS-Momentum using Z-Score**
-        ```
-        RS_Momentum = 100 + 10 × (JdK_ROC - Rolling_Mean(JdK_ROC, m)) / Rolling_StdDev(JdK_ROC, m)
-        ```
+
+        The five highest scores on the selected date are the top performers. Ties share a rank. Emerging names are the three sectors outside those five with the highest Acceleration Index.
+
+        | Region | Performance | Velocity | Acceleration | Name |
+        |---|---|---|---|---|
+        | P1 | Above | Above | Above | Full Throttle |
+        | P2 | Below | Above | Above | Building Strength |
+        | P3 | Below | Below | Above | Early Recovery |
+        | P4 | Above | Below | Above | Velocity Rebuilding |
+        | P5 | Above | Above | Below | Losing Steam |
+        | P6 | Below | Below | Below | Under Pressure |
+        | P7 | Below | Above | Below | Recovery Slowing |
+        | P8 | Above | Below | Below | Weakening Trend |
+
+        A sector sitting exactly on 100 along any axis is on a benchmark plane, not inside a region.
         """)
-        
-        st.markdown("**Characteristics:**")
-        st.markdown("- ✅ Calculates momentum from smoothed RS (JdK_RS) rather than RS_Ratio")
-        st.markdown("- ✅ Uses EMA smoothing for faster response")
-        st.markdown("- ⚠️ Z-score bounds values by historical volatility")
-        
-        st.markdown("---")
-        
-        # Comparison Table
-        st.markdown("### Comparison: Enhanced vs Standard")
-        
-        comparison_data = {
-            "Feature": ["Signal Speed", "Interpretation", "Momentum Period", "Volatility Sensitivity"],
-            "Enhanced": ["2-3 periods faster", "Direct percentage", "10 periods (relevant)", "Stable ratio-based"],
-            "Standard JdK": ["Delayed", "Statistical units", "52 weeks (outdated)", "Z-score volatility-dependent"],
-            "Trading Impact": ["Earlier entry/exit", "Faster decisions", "Current market focus", "Fewer false signals"]
-        }
-        
-        st.dataframe(pd.DataFrame(comparison_data), width="stretch", hide_index=True)
-        
-        st.markdown("---")
-        
-        # Parameters Section
-        st.markdown("### Key Parameters")
-        
-        st.markdown("**Enhanced Implementation:**")
-        param_enhanced = {
-            "Parameter": ["EMA Span (m)", "ROC Shift Period (k)"],
-            "Symbol": ["m", "k"],
-            "Default": ["14", "10"],
-            "Description": [
-                "Span for EMA of RS and EMA of ROC, and rolling window for RS_Ratio",
-                "Shift period for ROC calculation (short-term momentum)"
-            ]
-        }
-        st.dataframe(pd.DataFrame(param_enhanced), width="stretch", hide_index=True)
-        
-        st.markdown("**Standard JdK:**")
-        param_standard = {
-            "Parameter": ["Window", "Period"],
-            "Default (Weekly)": ["14", "52"],
-            "Default (Daily)": ["14", "20-26"],
-            "Description": [
-                "Period for SMA and StdDev calculation",
-                "Period for ROC calculation (weeks/days)"
-            ]
-        }
-        st.dataframe(pd.DataFrame(param_standard), width="stretch", hide_index=True)
-    
+
     with tab3:
         st.markdown("""
-        ## About RRG Charts
-        
-        **Relative Rotation Graphs (RRG)** visualize the relative strength and momentum of securities compared to a benchmark.
-        
-        ### Quadrants:
-        - **Leading** (Top-Right): High RS, High Momentum - Strong performers expected to outperform
-        - **Weakening** (Top-Left): High RS, Low Momentum - Losing momentum, may start to underperform
-        - **Lagging** (Bottom-Left): Low RS, Low Momentum - Weak performers likely to underperform
-        - **Improving** (Bottom-Right): Low RS, High Momentum - Gaining strength, may soon outperform
-        
-        ### How to Read:
-        - Each line (tail) represents a security's movement over time
-        - The tail shows historical positions
-        - The current position is marked with a larger dot
-        - Colors are unique for each security for easy identification
-        - Securities typically rotate clockwise through quadrants
-        
-        ### Usage:
-        1. Select a benchmark from the left pane
-        2. Adjust chart settings (timeframe, period, tail count)
-        3. Search and add indices, stocks, or ETFs from the right pane
-        4. The chart updates automatically when selections change
-    """)
+        ## About Visualization
+
+        Sector Rotation Dynamics places each sector in a cube centred on the benchmark.
+
+        | Axis | Reading | At 100 |
+        |---|---|---|
+        | Performance Index | Smoothed price ratio against its own baseline | The ratio is at its recent baseline |
+        | Velocity Index | Smoothed change in the Performance Index | That change was zero |
+        | Acceleration Index | 100 plus the latest one-bar change in the Velocity Index | The Velocity Index was unchanged |
+
+        The benchmark reference is **(100, 100, 100)**. Dotted planes through that point divide the cube into eight regions. A sector sitting exactly on 100 along any axis is on a plane, not inside a region.
+
+        | Region | Name | Performance | Velocity | Acceleration |
+        |---|---|---|---|---|
+        | P1 | Full Throttle | Above | Above | Above |
+        | P2 | Building Strength | Below | Above | Above |
+        | P3 | Early Recovery | Below | Below | Above |
+        | P4 | Velocity Rebuilding | Above | Below | Above |
+        | P5 | Losing Steam | Above | Above | Below |
+        | P6 | Under Pressure | Below | Below | Below |
+        | P7 | Recovery Slowing | Below | Above | Below |
+        | P8 | Weakening Trend | Above | Below | Below |
+
+        The arrow shows the step from the previous reading to the current one. Tail Count changes how much of that history is drawn. It does not change the arrow. The lists on the right rank the current date by position score, the average of the three distances from 100.
+        """)
 
 
 def main():
-    render_rrg_tab()
+    render_dashboard()
 
 
 if __name__ == "__main__":

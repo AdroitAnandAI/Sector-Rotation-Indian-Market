@@ -1,4 +1,4 @@
-"""Streamlit entry for the Financial Flight Dynamics view.
+"""Streamlit entry for the Sector Rotation Dynamics view.
 
 The landscape is cached for a selection. Play, the timeline, and the camera
 run in the page, so they do not reload prices or recalculate the indices.
@@ -9,16 +9,16 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from flight_dynamics.scene_model import scene_from_prices
-from flight_dynamics.scene_view import scene_html
-from market_weather.weather_calculator import WeatherConfig
-from rrg_calculator import RRGCalculator
+from sector_rotation_dynamics.scene_model import scene_from_prices
+from sector_rotation_dynamics.scene_view import scene_html
+from index_calculator import IndexCalculator
+from sector_history import HistoryConfig
 
 
 def cache_token(
     prices: dict[str, pd.Series],
     benchmark: pd.Series,
-    config: WeatherConfig,
+    config: HistoryConfig,
     benchmark_name: str,
 ) -> tuple:
     """Identity of the inputs. A new token rebuilds the landscape."""
@@ -38,7 +38,7 @@ def cache_token(
     )
 
 
-def render_flight_view(
+def render_sector_rotation_view(
     prices: dict[str, pd.Series],
     benchmark: pd.Series,
     names: dict[str, str],
@@ -49,21 +49,20 @@ def render_flight_view(
     chart_slot,
     tail_count: int = 8,
 ) -> None:
-    """Draw the flight landscape for names that already have price history."""
-    config = WeatherConfig.for_timeframe(
+    """Draw the sector rotation landscape for names that already have price history."""
+    config = HistoryConfig.for_timeframe(
         timeframe,
         ema_roc_span=int(ema_roc_span),
         roc_shift=int(roc_shift),
     )
-    calculator = RRGCalculator(
+    calculator = IndexCalculator(
         ema_roc_span=config.ema_roc_span,
         roc_shift=config.roc_shift,
-        use_standard_jdk=False,
     )
     token = cache_token(prices, benchmark, config, benchmark_name)
-    cached = st.session_state.get("flight_scene_cache")
+    cached = st.session_state.get("sector_rotation_scene_cache")
     if cached is None or cached.get("token") != token:
-        with st.spinner("Building the financial flight landscape..."):
+        with st.spinner("Building the sector rotation landscape..."):
             try:
                 scene = scene_from_prices(
                     prices,
@@ -74,11 +73,14 @@ def render_flight_view(
                     names=names,
                 )
             except ValueError as exc:
+                st.session_state["latest_readings"] = []
                 chart_slot.warning(_public_error(str(exc)))
                 return
-        st.session_state["flight_scene_cache"] = {"token": token, "scene": scene}
+        st.session_state["sector_rotation_scene_cache"] = {"token": token, "scene": scene}
+        st.session_state["latest_readings"] = _readings(scene)
     else:
         scene = cached["scene"]
+        st.session_state["latest_readings"] = _readings(scene)
     count = max(1, min(10, int(tail_count)))
     scene = dict(scene)
     scene["tail_count"] = count
@@ -91,7 +93,26 @@ def render_flight_view(
             st.components.v1.html(html, height=860, scrolling=False)
 
 
+def _readings(scene: dict) -> list[dict]:
+    """Latest completed date, in the same units the landscape draws."""
+    if not scene.get("frames"):
+        return []
+    rows = []
+    for sector in scene["frames"][-1]["sectors"]:
+        rows.append(
+            {
+                "Name": sector["name"],
+                "Performance Index": round(float(sector["x"]), 2),
+                "Velocity Index": round(float(sector["y"]), 2),
+                "Acceleration Index": round(float(sector["z"]), 2),
+                "Region": sector["region_name"] or "On a benchmark plane",
+            }
+        )
+    rows.sort(key=lambda row: row["Name"])
+    return rows
+
+
 def _public_error(message: str) -> str:
-    if "RS-Ratio" in message or "RS-Momentum" in message or "enough completed history" in message:
+    if "enough completed history" in message or "do not yet share" in message:
         return "These names do not yet share a completed date with all three indices."
     return message

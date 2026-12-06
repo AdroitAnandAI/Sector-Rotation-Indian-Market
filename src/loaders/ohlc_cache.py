@@ -1,4 +1,4 @@
-"""Process-wide cache of RRG candles that were fetched successfully.
+"""Process-wide cache of candles that were fetched successfully.
 
 Index, Stock, and ETF share one benchmark and often repeat a symbol. A later
 chart build on the same day reuses the frame instead of calling the broker
@@ -17,7 +17,7 @@ import pandas as pd
 
 _lock = threading.Lock()
 _frames: dict = {}
-_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "rrg_ohlc"
+_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "ohlc"
 
 
 def cache_day(end) -> date:

@@ -1,4 +1,4 @@
-"""Browser scene for the flight landscape.
+"""Browser scene for the sector rotation landscape.
 
 The page owns the camera. Financial values arrive already placed in world
 coordinates, so the view does not recompute them.
@@ -19,7 +19,7 @@ _PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Financial Flight Dynamics</title>
+<title>Sector Rotation Dynamics</title>
 <style>
   html, body { margin: 0; height: 100%; background: #020617; color: #e2e8f0;
     font-family: "Segoe UI", Inter, system-ui, sans-serif; overflow: hidden; }
@@ -29,9 +29,6 @@ _PAGE = r"""<!DOCTYPE html>
   .panel { position: absolute; border: 1px solid rgba(56, 189, 248, 0.45);
     background: rgba(2, 8, 23, 0.82); box-shadow: 0 0 22px rgba(34, 211, 238, 0.16);
     border-radius: 14px; }
-  #title { top: 14px; left: 14px; display: flex; gap: 10px; align-items: center;
-    padding: 8px 14px 8px 10px; font-weight: 650; letter-spacing: 0.1px; }
-  #title svg { flex: 0 0 auto; }
   #clock { top: 16px; left: 50%; transform: translateX(-50%); padding: 6px 14px;
     color: #7dd3fc; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; }
   #boards { position: absolute; top: 14px; right: 14px; z-index: 4; width: 176px;
@@ -72,14 +69,6 @@ _PAGE = r"""<!DOCTYPE html>
 <body>
 <div id="app">
   <div id="stage"><canvas id="c"></canvas></div>
-  <div id="title" class="panel">
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <rect x="1" y="9" width="3" height="7" rx="0.6" fill="#22d3ee"/>
-      <rect x="7" y="5" width="3" height="11" rx="0.6" fill="#38bdf8"/>
-      <rect x="13" y="2" width="3" height="14" rx="0.6" fill="#67e8f9"/>
-    </svg>
-    <span>The Financial Flight Dynamics</span>
-  </div>
   <div id="clock" class="panel">t = 0</div>
   <div id="topn-panel" class="panel">
     <span>Top</span>
@@ -202,7 +191,7 @@ if (!window.THREE) {
   let phi = home.phi;
   let radius = home.radius;
   try {
-    const saved = JSON.parse(sessionStorage.getItem("flight-camera") || "null");
+    const saved = JSON.parse(sessionStorage.getItem("sector-rotation-camera") || "null");
     if (saved && Number.isFinite(saved.theta) && Number.isFinite(saved.phi) && Number.isFinite(saved.radius)) {
       theta = saved.theta;
       phi = saved.phi;
@@ -212,7 +201,7 @@ if (!window.THREE) {
   } catch (err) { /* a blocked store just keeps the home camera */ }
   function rememberCamera() {
     try {
-      sessionStorage.setItem("flight-camera", JSON.stringify({
+      sessionStorage.setItem("sector-rotation-camera", JSON.stringify({
         theta: theta, phi: phi, radius: radius, target: [target.x, target.y, target.z]
       }));
     } catch (err) { /* the view still works without a saved camera */ }
@@ -439,7 +428,7 @@ if (!window.THREE) {
 
   const maxPoints = SCENE.frames.length;
   const actors = [];
-  SCENE.frames[0].sectors.forEach(function (sector, flightIndex) {
+  SCENE.frames[0].sectors.forEach(function (sector, sectorIndex) {
     const group = new THREE.Group();
     const arrow = makeArrow(sector.color);
     arrow.userData.symbol = sector.symbol;
@@ -741,17 +730,17 @@ if (!window.THREE) {
     const change = sector.change;
     const changeLine = change
       ? "<div class='muted'>Change from previous observation<br>Performance " + signed(change.x) +
-        " · Momentum " + signed(change.y) + " · Acceleration " + signed(change.z) + "</div>"
+        " · Velocity " + signed(change.y) + " · Acceleration " + signed(change.z) + "</div>"
       : "<div class='muted'>First observation in this window</div>";
     const tie = sector.tied ? " · tie" : "";
     tip.innerHTML =
       "<b style='color:" + sector.color + "'>" + escapeHtml(sector.name) + "</b>" +
       "<div>Performance Index " + sector.x.toFixed(2) + "</div>" +
-      "<div>Momentum Index " + sector.y.toFixed(2) + "</div>" +
+      "<div>Velocity Index " + sector.y.toFixed(2) + "</div>" +
       "<div>Acceleration Index " + sector.z.toFixed(2) + "</div>" +
       (sector.acceleration_change === null || sector.acceleration_change === undefined
         ? ""
-        : "<div class='muted'>Momentum Index change " + signed(sector.acceleration_change) + "</div>") +
+        : "<div class='muted'>Velocity Index change " + signed(sector.acceleration_change) + "</div>") +
       "<div>" + escapeHtml(sector.region_id ? sector.region_id + " · " + sector.region_name : sector.region_name) + "</div>" +
       (sector.plane_note ? "<div class='muted'>" + escapeHtml(sector.plane_note) + "</div>" : "") +
       "<div>Rank " + sector.rank + tie + " · Score " + sector.score.toFixed(2) + "</div>" +

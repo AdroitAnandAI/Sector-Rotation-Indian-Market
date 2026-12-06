@@ -1,5 +1,5 @@
 """
-Zerodha Kite Connect Data Loader for RRG Charts
+Zerodha Kite Connect price loader.
 
 Mirrors the interface of AngelOneLoader so the rest of the app does not need to
 know which broker is supplying the data:

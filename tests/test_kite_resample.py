@@ -1,4 +1,4 @@
-"""Checks for the RRG Kite port. Run: PYTHONPATH=src python src/test_rrg_kite_port.py"""
+"""Checks for Kite candle resampling. Run: PYTHONPATH=src python tests/test_kite_resample.py"""
 from __future__ import annotations
 
 import pandas as pd

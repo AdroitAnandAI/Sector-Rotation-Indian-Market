@@ -19,30 +19,30 @@ class Region:
 
 
 REGIONS: tuple[Region, ...] = (
-    Region("P1", "Full Throttle", (1, 1, 1), "#34d399", "Strong on all three", "Strong performance, momentum and acceleration"),
+    Region("P1", "Full Throttle", (1, 1, 1), "#34d399", "Strong on all three", "Strong performance, velocity and acceleration"),
     Region(
         "P2",
         "Building Strength",
         (-1, 1, 1),
         "#22d3ee",
         "Below the benchmark, turning up",
-        "Below the benchmark, with momentum and acceleration improving",
+        "Below the benchmark, with velocity and acceleration rising",
     ),
     Region(
         "P3",
         "Early Recovery",
         (-1, -1, 1),
         "#2dd4bf",
-        "Weak, with acceleration improving",
-        "Weak performance and momentum, but acceleration is improving",
+        "Weak, with acceleration rising",
+        "Weak performance and velocity, but acceleration is rising",
     ),
     Region(
         "P4",
-        "Momentum Rebuilding",
+        "Velocity Rebuilding",
         (1, -1, 1),
         "#facc15",
-        "Above the benchmark, acceleration improving",
-        "Above-benchmark performance with improving acceleration",
+        "Above the benchmark, acceleration rising",
+        "Above-benchmark performance with rising acceleration",
     ),
     Region(
         "P5",
@@ -50,7 +50,7 @@ REGIONS: tuple[Region, ...] = (
         (1, 1, -1),
         "#fb7185",
         "Strong, but acceleration is fading",
-        "Strong performance and momentum, but acceleration is weakening",
+        "Strong performance and velocity, but acceleration is fading",
     ),
     Region(
         "P6",
@@ -58,15 +58,15 @@ REGIONS: tuple[Region, ...] = (
         (-1, -1, -1),
         "#8b5cf6",
         "Weak on all three",
-        "Weak performance, momentum and acceleration",
+        "Weak performance, velocity and acceleration",
     ),
     Region(
         "P7",
         "Recovery Slowing",
         (-1, 1, -1),
         "#818cf8",
-        "Momentum up, acceleration still weak",
-        "Momentum is improving, but acceleration remains weak",
+        "Velocity up, acceleration still weak",
+        "Velocity is rising, but acceleration remains weak",
     ),
     Region(
         "P8",
@@ -74,7 +74,7 @@ REGIONS: tuple[Region, ...] = (
         (1, -1, -1),
         "#e879f9",
         "Above the benchmark, trend deteriorating",
-        "Above-benchmark performance, but momentum and acceleration are deteriorating",
+        "Above-benchmark performance, but velocity and acceleration are deteriorating",
     ),
 )
 
@@ -89,14 +89,14 @@ def axis_sign(value: float, benchmark: float = 100.0) -> int:
     return 1 if delta > 0 else -1
 
 
-def classify_region(performance: float, momentum: float, acceleration: float) -> Region | None:
+def classify_region(performance: float, velocity: float, acceleration: float) -> Region | None:
     """Return the region when all three signs are unambiguous.
 
     A coordinate sitting on 100 belongs to a benchmark plane, not to a region.
     """
     signs = (
         axis_sign(performance),
-        axis_sign(momentum),
+        axis_sign(velocity),
         axis_sign(acceleration),
     )
     if 0 in signs:
@@ -104,13 +104,13 @@ def classify_region(performance: float, momentum: float, acceleration: float) ->
     return _BY_SIGNS[signs]
 
 
-def plane_note(performance: float, momentum: float, acceleration: float) -> str:
+def plane_note(performance: float, velocity: float, acceleration: float) -> str:
     """Name the benchmark planes a point is sitting on."""
     sitting = []
     if axis_sign(performance) == 0:
         sitting.append("Performance Index")
-    if axis_sign(momentum) == 0:
-        sitting.append("Momentum Index")
+    if axis_sign(velocity) == 0:
+        sitting.append("Velocity Index")
     if axis_sign(acceleration) == 0:
         sitting.append("Acceleration Index")
     if not sitting:

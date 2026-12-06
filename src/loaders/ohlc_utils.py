@@ -1,5 +1,5 @@
 """
-Resample daily OHLC into the candles the RRG chart expects.
+Resample daily OHLC into the candles the landscape expects.
 
 AngelOneLoader applies this inline. Kite Connect only returns daily bars, so
 KiteLoader uses the same rules here: week ending Friday, drop a week that ends

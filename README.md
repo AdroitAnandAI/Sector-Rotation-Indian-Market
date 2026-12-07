@@ -1,4 +1,4 @@
-# Sector Rotation Dynamics: Indian Market
+# Indian Market: Sector Rotation Dynamics
 
 **Discover emerging sector leaders. Identify capital rotation. Find your next investment opportunity.**
 
